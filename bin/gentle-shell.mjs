@@ -33,7 +33,10 @@ import {
 	buildPiInvocation,
 	checkPiVersion,
 	decideTakeOver,
+	describeSetupCheck,
+	describeSetupCheckError,
 	describeVersion,
+	describeVersionJson,
 	discoverLooseExtensionEntries,
 	findGentlePiDeclaration,
 	forceJsonFieldIfAbsentInOriginal,
@@ -43,12 +46,12 @@ import {
 	launcherConfigPath,
 	MIN_SETUP_GENTLE_AI_VERSION,
 	missingPiMessage,
-	needsProvisioning,
 	otherPackageInjections,
 	parseLauncherArgs,
 	parseLauncherConfig,
 	parseTowerArgs,
 	parseRawLauncherConfig,
+	parseSetupCheckArgs,
 	planSpawn,
 	POST_INSTALL_REMOVAL_SOURCES,
 	withLauncherPackagesExcluded,
@@ -60,6 +63,9 @@ import {
 	resolvePiRuntime,
 	restoreJsonField,
 	separateHomeHint,
+	setupCheck,
+	setupCheckErrorMessage,
+	SETUP_CHECK_ERROR_EXIT_CODE,
 	shellQuote,
 	standaloneConfigHome,
 	userPiHome,
@@ -74,6 +80,7 @@ import {
 	ENGRAM_RECOVERY_NOTICE,
 	ENGRAM_START_FAILED_NOTICE,
 	GENTLE_SHELL_CONFIG_HOME_ENV,
+	GENTLE_SHELL_PREFIX_ENV,
 	engramContractMismatchNotice,
 	engramProbeAllowed,
 	engramSupportsDaemonLifecycle,
@@ -1545,6 +1552,34 @@ async function removePostInstallSources(sources, index, home, runtime, stdio, ti
 	return removePostInstallSources(sources, index + 1, home, runtime, stdio, timeoutMs);
 }
 
+// `gentle-shell [home selectors] setup --check [--json]`: whether the resolved
+// home needs setup and why, from the same config marker, pin and gentle-pi
+// version automatic setup compares (setupCheck). Only reads: no bootstrap,
+// no config write, no download, no Pi. Exit 0 set up, 1 needs setup, 3 when
+// the config or home cannot be read. It compares this running copy's pin and
+// version, the ones automatic setup in this same copy uses; a bundled launch
+// only moves to another copy after an update accepted at its interactive
+// startup prompt, which never runs for a command.
+function handleSetupCheck(args, json) {
+	let home, result, foreign;
+	try {
+		home = resolveHome({ args, env: process.env, homedir: homedir(), config: loadConfig() });
+		if (home.mode === "path") home = { ...home, dir: resolvePath(home.dir) };
+		// A missing home just needs setup; one that exists but cannot be listed
+		// is a read error (exit 3), not a home to report as empty.
+		if (existsSync(home.dir)) readdirSync(home.dir);
+		result = setupCheck(readRawConfig(resolveConfigPath()), safeRealpath(home.dir), resolveSetupGentleAiPin(), ownPackageVersion());
+		// Automatic setup never touches a --link home, so it is foreign here too.
+		foreign = home.mode === "link" || homeIsForeign(home, result.previous, homeHasContent(home.dir));
+	} catch (error) {
+		const report = describeSetupCheckError(setupCheckErrorMessage(error), json);
+		(json ? process.stdout : process.stderr).write(`${report}\n`);
+		return SETUP_CHECK_ERROR_EXIT_CODE;
+	}
+	process.stdout.write(`${describeSetupCheck(result, { home, foreign, json })}\n`);
+	return result.needsSetup ? 1 : 0;
+}
+
 // CLI entry for `gentle-shell [home selectors] setup [--dry-run]`: parses
 // --dry-run, runs the shared flow with the child's stdio inherited (today's
 // behavior, unchanged), then exits with its result — this is the one place
@@ -1630,6 +1665,17 @@ async function bootstrapOwnedHome(home) {
 	mkdirSync(home.dir, { recursive: true, mode: 0o700 });
 	await installIsolatedTuiModeSetting(home.dir);
 	writeHomeOwnershipMarker(home); // R3-001: lets a failed first auto-provision attempt still be retried later
+}
+
+// Whether `dir` exists with at least one entry; unreadable counts as empty.
+// The ownership signal homeIsForeign takes, read before any bootstrap.
+function homeHasContent(dir) {
+	if (!existsSync(dir)) return false;
+	try {
+		return readdirSync(dir).length > 0;
+	} catch {
+		return false;
+	}
 }
 
 function homeNeedsBootstrap(dir) {
@@ -1763,9 +1809,11 @@ async function maybeAutoProvisionHome(home, runtime, { homeHadContentBeforeBoots
 	const pin = resolveSetupGentleAiPin();
 	const gentlePiVersion = ownPackageVersion();
 	const beforeConfig = readRawConfig(configPath);
-	if (!needsProvisioning(beforeConfig, homeKey, pin, gentlePiVersion)) return undefined;
+	// The same comparison `setup --check` reports (setupCheck), so the two never drift.
+	const check = setupCheck(beforeConfig, homeKey, pin, gentlePiVersion);
+	if (!check.needsSetup) return undefined;
 
-	const previous = provisionedEntry(beforeConfig, homeKey);
+	const previous = check.previous;
 	if (homeIsForeign(home, previous, homeHadContentBeforeBootstrap)) {
 		const reason =
 			safeRealpath(home.dir) === safeRealpath(defaultPiAgentDir())
@@ -1785,11 +1833,11 @@ async function maybeAutoProvisionHome(home, runtime, { homeHadContentBeforeBoots
 			);
 		} else {
 			// A marker written before gentle-pi version tracking existed (S8)
-			// has no `gentlePi` field: needsProvisioning above already treats
+			// has no `gentlePi` field: setupCheck above already reports
 			// that as changed, so this reports "unknown" as its prior value
 			// instead of "undefined".
-			const gentleAiChanged = previous.gentleAi !== pin;
-			const gentlePiChanged = previous.gentlePi !== gentlePiVersion;
+			const gentleAiChanged = check.reasons.includes("gentle-ai-changed");
+			const gentlePiChanged = check.reasons.includes("gentle-pi-changed");
 			if (gentleAiChanged && gentlePiChanged) {
 				process.stderr.write(
 					`gentle-shell: gentle-ai pin changed (${previous.gentleAi} -> ${pin}) and gentle-pi changed (${previous.gentlePi ?? "unknown"} -> ${gentlePiVersion}): updating ${home.dir}\n`,
@@ -1878,66 +1926,6 @@ async function handleUpgradeCommand(commandArgs) {
 		if (error instanceof MainChannelError) fail(`gentle-shell upgrade: ${error.message}`, error.code === "upgrade-usage" ? 2 : 1);
 		throw error;
 	}
-	if (process.exitCode === 0) await refreshDesktopAfterUpgrade(undefined);
-}
-
-// After a forward upgrade the new Gentle Shell refreshes Gentle Shell Desktop's
-// gentle-* mods and layout, only when `gentle-shell desktop` installed them (its
-// state file); a user who never ran desktop gets nothing installed. The old
-// process cannot do it: the new mods ship with the new package. A target
-// without the desktop command (an older release) would take `desktop` as a
-// prompt for the model, so it is never launched. `upgrade --rollback` never
-// calls this.
-async function refreshDesktopAfterUpgrade(bundled) {
-	let stateFile;
-	let supportsDesktop;
-	try {
-		// After an npm upgrade this package folder holds the new version, which may not ship desktop.
-		const desktop = await import("../runtime/gentle-shell-desktop.mjs");
-		stateFile = desktop.desktopPaths(process.env, homedir()).stateFile;
-		supportsDesktop = desktop.supportsDesktop;
-	} catch {
-		return;
-	}
-	if (!existsSync(stateFile)) return;
-	const warn = (reason) => process.stderr.write(`gentle-shell upgrade: could not refresh Gentle Shell Desktop's mods (${reason}); run 'gentle-shell desktop'.\n`);
-	try {
-		const next = bundled
-			? await resolveStartupRelaunch({ root: bundled.root, home: homedir(), platform: process.platform, env: process.env, argv: ["desktop", "--refresh"] })
-			: { command: process.execPath, args: [join(packageRoot, "bin", "gentle-shell.mjs"), "desktop", "--refresh"], env: process.env };
-		// next.args[0] is the target's bin/gentle-shell.mjs.
-		if (!supportsDesktop(dirname(dirname(next.args[0])))) return;
-		const result = spawnSync(next.command, next.args, { stdio: "inherit", env: next.env });
-		if (result.error) warn(result.error.message);
-		else if (result.status !== 0) warn(`exit ${result.status}`);
-	} catch (error) {
-		warn(error.message);
-	}
-}
-
-// `gentle-shell desktop` (Gentle Shell Desktop): before any Pi runtime check,
-// since it never runs Pi; lib/gentle-shell-desktop.ts owns the decisions.
-async function handleDesktopCommand(commandArgs) {
-	const { nodeDesktopIO, runDesktop } = await import("../runtime/gentle-shell-desktop.mjs");
-	const { askLine } = await import("../runtime/gentle-shell-uninstall.mjs");
-	return runDesktop({
-		args: commandArgs,
-		env: process.env,
-		home: homedir(),
-		platform: process.platform,
-		arch: process.arch,
-		cwd: process.cwd(),
-		interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
-		packageRoot,
-		shellVersion: ownPackageVersion(),
-		io: {
-			...nodeDesktopIO(),
-			// End of input or Ctrl+C answers No.
-			ask: (question) => askLine(question, { input: process.stdin, output: process.stdout }).catch(() => ""),
-			out: (line) => process.stdout.write(`${line}\n`),
-			err: (line) => process.stderr.write(`${line}\n`),
-		},
-	});
 }
 
 // `gentle-shell upgrade` in a bundled install: the latest release installed
@@ -1972,7 +1960,6 @@ async function handleBundledUpgrade(bundled, commandArgs) {
 		process.stderr.write(`gentle-shell upgrade: ${error.message}${error.stderr ? `\n${error.stderr}` : ""}\n`);
 		return 1;
 	}
-	await refreshDesktopAfterUpgrade(bundled);
 	return 0;
 }
 
@@ -2150,6 +2137,17 @@ async function startupUpdate(bundled, args, startupEnv) {
 	});
 }
 
+// Tells `gentle-shell upgrade` that this process still runs from its version folder, so prune keeps it.
+// A lease that cannot be written only means the version may be pruned early: never fatal.
+async function holdBundledVersion(bundled) {
+	if (!bundled) return;
+	try {
+		const { holdVersion, prefixLayout } = await import("../scripts/bundled-install.mjs");
+		const release = holdVersion(prefixLayout({ platform: process.platform, env: process.env, home: homedir(), root: bundled.root }), bundled.id);
+		process.once("exit", release);
+	} catch {}
+}
+
 async function main() {
 	// One launch only: never leak the update handoff opt-out into Pi or its tools.
 	const startupEnv = { ...process.env };
@@ -2166,23 +2164,49 @@ async function main() {
 		else handleHomeCommand(args.commandArgs);
 		return;
 	}
-	if (args.command === "desktop") {
-		process.exitCode = await handleDesktopCommand(args.commandArgs);
-		return;
-	}
 	// `gentle-shell tower`: the same local web view as /gentle:tower, without a
 	// session or a Pi runtime; serves until SIGINT/SIGTERM.
 	if (args.command === "tower") {
 		const tower = parseTowerArgs(args.commandArgs);
 		if (tower.error !== undefined) fail(`gentle-shell tower: ${tower.error}\nRun 'gentle-shell --help' for usage.`, 2);
+		// The tower server is long-lived: keep its version folder from being pruned.
+		await holdBundledVersion(resolveBundledInstall({ packageRoot, platform: process.platform, fs: bundledFs }));
 		const { runTower } = await import("../runtime/tower-open.mjs");
 		process.exitCode = await runTower({ env: process.env, open: tower.open, port: tower.port, json: tower.json === true,
 			stdout: (text) => process.stdout.write(text), stderr: (text) => process.stderr.write(text) });
 		return;
 	}
+	// `gentle-shell intercom`: LAN intercom daemon, pairing and peers, kept in the agent and
+	// config homes a session launched from here uses (as buildPiInvocation sets them).
+	if (args.command === "intercom") {
+		const bundled = resolveBundledInstall({ packageRoot, platform: process.platform, fs: bundledFs });
+		await holdBundledVersion(bundled);
+		let home = resolveHome({ args, env: process.env, homedir: homedir(), config: loadConfig() });
+		if (home.mode === "path") home = { ...home, dir: resolvePath(home.dir) };
+		const env = { ...process.env, GENTLE_PI_AGENT_HOME: home.dir };
+		const configHome = bundled ? undefined : standaloneConfigHome(home);
+		if (bundled) env[GENTLE_SHELL_PREFIX_ENV] = bundled.root;
+		if (configHome === undefined) delete env[GENTLE_SHELL_CONFIG_HOME_ENV];
+		else env[GENTLE_SHELL_CONFIG_HOME_ENV] = configHome;
+		const { readTokenLine, runIntercom } = await import("../runtime/intercom-cli.mjs");
+		process.exitCode = await runIntercom({ argv: args.commandArgs, env, stdin: () => readTokenLine((text) => process.stderr.write(text)),
+			stdout: (text) => process.stdout.write(text), stderr: (text) => process.stderr.write(text) });
+		return;
+	}
+	// `setup --check [--json]`: read-only, so it runs before the bundled-install
+	// resolution, the startup update check, Pi resolution and the home bootstrap.
+	if (args.command === "setup") {
+		const setupArgs = parseSetupCheckArgs(args.commandArgs);
+		if (setupArgs.check) {
+			if (setupArgs.unrecognized !== undefined) fail(`Unrecognized argument for 'gentle-shell setup': ${setupArgs.unrecognized}\nRun 'gentle-shell --help' for usage.`, 2);
+			process.exitCode = handleSetupCheck(args, setupArgs.json);
+			return;
+		}
+	}
 	// The verification input applies to `--version` only (scripts/bundled-install.mjs upgradeBundled).
 	const verifying = args.version && args.command === undefined ? process.env[BUNDLED_VERIFY_ENV] : undefined;
 	const bundled = resolveBundledInstall({ packageRoot, platform: process.platform, fs: bundledFs, verifying });
+	await holdBundledVersion(bundled);
 	if (args.command === "memory") {
 		if (args.commandArgs.length !== 2 || args.commandArgs[0] !== "migrate" || args.commandArgs[1] !== "--confirm-quiescent") {
 			process.stderr.write(MIGRATION_USAGE);
@@ -2254,7 +2278,8 @@ async function main() {
 	if (!versionCheck.ok && !managedSelfUpdate) fail(versionCheck.message, 1);
 
 	if (args.version) {
-		process.stdout.write(`${describeVersion({ gentlePiVersion: ownPackageVersion(), piVersion: versionCheck.version, home })}\n`);
+		const describe = args.json === true ? describeVersionJson : describeVersion;
+		process.stdout.write(`${describe({ gentlePiVersion: ownPackageVersion(), piVersion: versionCheck.version, home })}\n`);
 		process.exit(0);
 	}
 
@@ -2289,14 +2314,7 @@ async function main() {
 	// brand-new --home directory with its own settings.json — after that
 	// bootstrap runs, "did this home already have content" can no longer be
 	// answered by looking at the directory.
-	let homeHadContentBeforeBootstrap = false;
-	if (existsSync(home.dir)) {
-		try {
-			homeHadContentBeforeBootstrap = readdirSync(home.dir).length > 0;
-		} catch {
-			homeHadContentBeforeBootstrap = false;
-		}
-	}
+	const homeHadContentBeforeBootstrap = homeHasContent(home.dir);
 
 	// Isolated-home bootstrap: only on a home gentle-shell has not seen before
 	// (link never bootstraps — it reuses the user's own pi agent home as-is).

@@ -36,10 +36,12 @@ import { isAbsolute, join } from "node:path";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import { reviewerStreamLimits, publishReviewerProgress } from "./reviewer-stream.ts";
 import { gentleAiIsolationEnv, resolveGentleAiBinary } from "./gentle-ai-binary.ts";
+import { NATIVE_REVIEW_DEFAULT_MAX_BUFFER_BYTES } from "./native-review-cli.ts";
 import {
 	INPROCESS_REVIEWER_FAILURE,
 	resolveInProcessReviewerModel,
 	runInProcessReviewer,
+	sanitizeErrorExcerpt,
 	type InProcessReviewerFailureCode,
 	type InProcessReviewerOutcome,
 	type InProcessReviewerRegistry,
@@ -174,34 +176,6 @@ export function classifyReviewHostRelayRefusal(stderr: string): "unknown-flag" |
 	if (UNKNOWN_FLAG_REFUSAL.test(stderr)) return "unknown-flag";
 	if (HANDSHAKE_REFUSAL.test(stderr)) return "handshake";
 	return "other";
-}
-
-// ---------------------------------------------------------------------------
-// gentle-pi#638: only a relay-bound reviewer timeout is deterministic for the
-// exact selected slot: relaunching the same materialized request reaches the
-// same wall. Generic admission refusals, including malformed reviewer JSON and
-// binding_mismatch [invalid_request], describe repairable submitted bytes; a
-// fresh reviewer can change them. They keep the existing exact-reoffer path.
-// A future provider-issued, typed slot-deterministic refusal may be added here
-// only when its schema proves that this exact bound slot cannot be repaired.
-// ---------------------------------------------------------------------------
-
-export const REVIEW_HOST_RELAY_UNACHIEVABLE_REASON = {
-	PI_TIMED_OUT: "relay_transport_bound_exceeded",
-} as const;
-
-export function reviewHostRelayUnachievableReason(error: ReviewHostRelayError): string | undefined {
-	return error.kind === REVIEW_HOST_RELAY_FAILURE.PI_TIMED_OUT
-		? REVIEW_HOST_RELAY_UNACHIEVABLE_REASON.PI_TIMED_OUT
-		: undefined;
-}
-
-// Optional bounded evidence for the declaration's --detail. Only the killed reviewer carries measurements worth recording; an admission refusal's text already rides failure.stderr, and unmeasured failures never get a fabricated detail.
-export function reviewHostRelayUnachievableDetail(error: ReviewHostRelayError): string | undefined {
-	if (error.kind === REVIEW_HOST_RELAY_FAILURE.PI_TIMED_OUT && error.elapsedMs !== null && error.timeoutMs !== null) {
-		return `killed after ${error.elapsedMs}ms against a ${error.timeoutMs}ms relay bound`;
-	}
-	return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +364,7 @@ export interface ReviewHostRelayRequest {
 	 * materialize, naming {@link ReviewHostRelayRequest.routingKey}.
 	 */
 	readonly selection?: string;
+	readonly fallbacks?: InProcessReviewerRequest["fallbacks"];
 	/** The routing entry's thinking label, forwarded verbatim to the completion. */
 	readonly thinking?: string;
 	/** Requested profile tier; the provider decides whether it is supported. */
@@ -456,8 +431,7 @@ const DEFAULT_GENTLE_AI_TIMEOUT_MS = 120_000;
 // The previous bound was a single hardcoded 600_000 ms reachable only through
 // the test-injectable runner. A field-measured lens legitimately needed 478s
 // against a ~1.58 MB materialized prompt: it survived by hand and was killed
-// under the relay, and the sanctioned continuation then re-spent every lens to
-// reach the same wall. One fixed number cannot serve a prompt class that
+// under the relay. One fixed number cannot serve a prompt class that
 // varies by orders of magnitude, so the bound is derived instead:
 //
 //   floor + ceil(promptBytes / MiB * perMebibyte), clamped to the ceiling
@@ -493,18 +467,15 @@ export function resolveReviewHostRelayPiTimeoutMs(promptByteLength: number, envi
 	return Math.min(scaled, REVIEW_HOST_RELAY_PI_TIMEOUT_MAX_MS);
 }
 
-// The reviewer completion ran out of time; it did not crash. The message
-// states both measurements and names the two things that can change the
-// outcome, because the one thing that cannot is relaunching the identical
-// slot.
 export function reviewHostRelayPiTimeoutMessage(elapsedMs: number, timeoutMs: number, promptByteLength: number): string {
 	return `the reviewer completion exceeded the relay bound: aborted after ${elapsedMs}ms against a ${timeoutMs}ms limit for a ${promptByteLength}-byte materialized prompt. `
-		+ `Relaunching the same slot unchanged reaches the same wall. Raise ${REVIEW_HOST_RELAY_PI_TIMEOUT_ENV} above the reviewer's real wall time (ceiling ${REVIEW_HOST_RELAY_PI_TIMEOUT_MAX_MS}ms) or reduce the candidate scope so the materialized prompt is smaller.`;
+		+ `Raise ${REVIEW_HOST_RELAY_PI_TIMEOUT_ENV} above the reviewer's real wall time (ceiling ${REVIEW_HOST_RELAY_PI_TIMEOUT_MAX_MS}ms) or reduce the candidate scope so the materialized prompt is smaller.`;
 }
 
 interface ProcessCapture {
 	stdout: Buffer;
 	stderr: Buffer;
+	overflow: "stdout" | "stderr" | undefined;
 	exitCode: number | null;
 	timedOut: boolean;
 	elapsedMs: number;
@@ -526,8 +497,7 @@ function collectGentleAiProcess(
 			windowsHide: true,
 			...(options.signal === undefined ? {} : { signal: options.signal }),
 		});
-		const stdout: Buffer[] = [];
-		const stderr: Buffer[] = [];
+		let overflow: ProcessCapture["overflow"];
 		let timedOut = false;
 		let settled = false;
 		const timer = options.timeoutMs > 0
@@ -537,10 +507,35 @@ function collectGentleAiProcess(
 			}, options.timeoutMs)
 			: undefined;
 		timer?.unref();
-		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+		// Use fixed pages so many tiny writes cannot retain millions of
+		// chunk objects. Never interpret a partial prompt or admission
+		// response, including typed refusals on stderr.
+		function capture(stream: "stdout" | "stderr") {
+			const pages: Buffer[] = [];
+			const pageSize = 64 * 1024;
+			let used = 0;
+			child[stream].on("data", (chunk: Buffer) => {
+				if (overflow) return;
+				if (used + chunk.length > NATIVE_REVIEW_DEFAULT_MAX_BUFFER_BYTES) {
+					overflow = stream;
+					child.kill("SIGKILL");
+					return;
+				}
+				let offset = 0;
+				while (offset < chunk.length) {
+					const position = used % pageSize;
+					if (position === 0) pages.push(Buffer.alloc(pageSize));
+					const copied = chunk.copy(pages.at(-1)!, position, offset);
+					offset += copied;
+					used += copied;
+				}
+			});
+			return () => overflow ? Buffer.alloc(0) : Buffer.concat(pages, used);
+		}
+		const stdout = capture("stdout");
+		const stderr = capture("stderr");
 		child.on("error", (error) => {
-			if (settled) return;
+			if (settled || overflow) return;
 			settled = true;
 			if (timer !== undefined) clearTimeout(timer);
 			reject(error);
@@ -549,7 +544,7 @@ function collectGentleAiProcess(
 			if (settled) return;
 			settled = true;
 			if (timer !== undefined) clearTimeout(timer);
-			resolve({ stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), exitCode: code, timedOut, elapsedMs: Date.now() - startedAt });
+			resolve({ stdout: stdout(), stderr: stderr(), overflow, exitCode: code, timedOut, elapsedMs: Date.now() - startedAt });
 		});
 		if (options.stdin === undefined) {
 			child.stdin.end();
@@ -688,6 +683,7 @@ function snapshotReviewHostRelayRequest(request: ReviewHostRelayRequest): Review
 	});
 	return Object.freeze({
 		...request,
+		...(request.fallbacks ? { fallbacks: Object.freeze(request.fallbacks.map(step => Object.freeze({ ...step }))) } : {}),
 		captureArgumentTokens: Object.freeze([...request.captureArgumentTokens]),
 		...(submission === undefined ? {} : { submission }),
 		...reviewerSelection,
@@ -730,6 +726,11 @@ export async function prepareReviewHostRelaySlot(
 		}), (result) => result.exitCode === 0 && !result.timedOut && result.stdout.length > 0);
 	} catch (error) {
 		throw new ReviewHostRelayError(REVIEW_HOST_RELAY_FAILURE.MATERIALIZE_FAILED, "materialize", `gentle-ai prompt materialization could not start: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (materialized.overflow) {
+		throw new ReviewHostRelayError(REVIEW_HOST_RELAY_FAILURE.MATERIALIZE_FAILED, "materialize",
+			`gentle-ai prompt materialization ${materialized.overflow} exceeded the ${NATIVE_REVIEW_DEFAULT_MAX_BUFFER_BYTES} byte limit`,
+			{ exitCode: materialized.exitCode, elapsedMs: materialized.elapsedMs });
 	}
 	if (materialized.exitCode !== 0 || materialized.timedOut) {
 		const stderr = materialized.stderr.toString("utf8");
@@ -781,6 +782,7 @@ export async function prepareReviewHostRelaySlot(
 		outcome = await runReviewer(
 			{
 				selection: preparedRequest.selection!,
+				...(preparedRequest.fallbacks ? { fallbacks: preparedRequest.fallbacks } : {}),
 				...(preparedRequest.thinking === undefined ? {} : { thinking: preparedRequest.thinking }),
 				...(preparedRequest.tier === undefined ? {} : { tier: preparedRequest.tier }),
 				...(preparedRequest.reviewerTransport === undefined ? {} : { transport: preparedRequest.reviewerTransport }),
@@ -790,6 +792,7 @@ export async function prepareReviewHostRelaySlot(
 				...reviewerStreamLimits(preparedRequest.environment!),
 				...(preparedRequest.signal === undefined ? {} : { signal: preparedRequest.signal }),
 				routingKey: preparedRequest.routingKey!,
+				...(preparedRequest.routingSource === undefined ? {} : { routingSource: preparedRequest.routingSource }),
 			},
 			{ registry: preparedRequest.reviewerRegistry!, complete: completeSimple,
 				onProgress: publishReviewerProgress,
@@ -799,7 +802,7 @@ export async function prepareReviewHostRelaySlot(
 		throw new ReviewHostRelayError(
 			REVIEW_HOST_RELAY_FAILURE.PI_FAILED,
 			"pi",
-			`the reviewer completion could not run: ${error instanceof Error ? error.message : String(error)}`,
+			`the reviewer completion could not run: ${sanitizeErrorExcerpt(error)}`,
 			{ elapsedMs: Date.now() - startedAt, timeoutMs: piTimeoutMs, ...(reviewerEvidence === undefined ? {} : { reviewerEvidence }) },
 		);
 	}
@@ -872,6 +875,11 @@ export async function submitReviewHostRelayPreparedResult(prepared: ReviewHostRe
 			}), (result) => result.exitCode === 0 && !result.timedOut && result.stdout.length > 0);
 		} catch (error) {
 			throw new ReviewHostRelayError(REVIEW_HOST_RELAY_FAILURE.SUBMISSION_REFUSED, "submit", `gentle-ai capture submission could not start: ${error instanceof Error ? error.message : String(error)}`, reviewerFacts);
+		}
+		if (submission.overflow) {
+			throw new ReviewHostRelayError(REVIEW_HOST_RELAY_FAILURE.SUBMISSION_REFUSED, "submit",
+				`gentle-ai capture submission ${submission.overflow} exceeded the ${NATIVE_REVIEW_DEFAULT_MAX_BUFFER_BYTES} byte limit`,
+				{ exitCode: submission.exitCode, elapsedMs: submission.elapsedMs, mutationOutcome: "unknown", ...reviewerFacts });
 		}
 		if (submission.exitCode !== 0 || submission.timedOut || submission.stdout.length === 0) {
 			const stderr = submission.stderr.toString("utf8");

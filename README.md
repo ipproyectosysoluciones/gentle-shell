@@ -169,7 +169,7 @@ Review the exact change, not a moving target. Native review keeps one candidate 
 
 Review is proportionate: an independent verifier runs only for a named high-risk item in every RDD state, a review is only due for high-risk work, and the agent forwards the 4R lenses that fit what it touched — with its reason — instead of paying for all four.
 
-> ℹ️ **RDD is optional and on by default:** open `/gentle:rdd` to see the effective mode and its source, then choose a repository change or an explicitly named machine-wide change. Cancelling changes nothing. Repository enable only clears its local off override; it cannot override a machine-wide off. The existing `/gentle:review-mode status|enable|disable` remains clone-scoped. Changing RDD does not grant review consent or change permissions. The `.git/gentle-ai/candidate-views` parent must sit on a filesystem that honors private POSIX modes (or equivalent Windows ACLs); WSL DrvFS mounts without metadata can reject START before lineage creation.
+> ℹ️ **RDD is optional and on by default:** open `/gentle:rdd` to see the effective mode and its source, then choose a repository change or an explicitly named machine-wide change. Cancelling changes nothing. Repository enable only clears its local off override; it cannot override a machine-wide off. The existing `/gentle:review-mode status|enable|disable` remains clone-scoped. While RDD is on, the reviews that are due run without asking and use models. Changing RDD does not change permissions. The `.git/gentle-ai/candidate-views` parent must sit on a filesystem that honors private POSIX modes (or equivalent Windows ACLs); WSL DrvFS mounts without metadata can reject START before lineage creation.
 
 <details>
 <summary><kbd>More</kbd> <strong>Reviewer transport</strong> — how review completions follow Pi's transport setting</summary>
@@ -327,42 +327,38 @@ The Status panel has a **Jobs** section with each running job's description. Whe
 
 ---
 
-### Gentle Shell Desktop — The same session, in a native window
+<a id="gentle-shell-app"></a>
 
-<img width="100%" src="docs/images/desktop/chat.png" alt="Gentle Shell Desktop running a real session: projects and agents in the left sidebar with plan usage below, sessions as tabs, the chat in the centre with an edit diff card, tool calls and the agent's summary, the Changes inspector on the right with per-file line counts, and a status bar with the ODD todo progress and jobs">
+### Gentle Shell app — Your agents in a native desktop app
 
-<p align="center"><sub>A real session: the agent edits <code>src/text.js</code>, runs the tests and reports, while Changes tracks the files.</sub></p>
+<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/desktop-app/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab: the pixel rose and the Gentle Shell wordmark above an empty conversation, the workspace and its tab in the title bar, the composer below with the model and effort, and the project's files and branch on the right"></a>
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/desktop/todo.png" alt="The Todo tab of the inspector showing the session's task list completed, 3 of 3"></td>
-    <td width="50%"><img src="docs/images/desktop/palette.png" alt="The ⌘K Gentle palette open over the chat, listing session commands such as /new, /resume, /fork, /compact and /export"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>The session's todo, live in the inspector.</sub></td>
-    <td align="center"><sub><code>⌘K</code> opens every Gentle Shell command.</sub></td>
-  </tr>
-</table>
+<p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 
-Gentle Shell Desktop shows your Gentle Shell sessions in [Herdr app](https://herdr.dev): the conversation as a native chat, with Changes, Todo, Agents, Jobs, Review and Session stats beside it, and the real TUI one switch away (`⌘J`). It is Herdr, unchanged, plus Gentle Shell's own mods and layout; the desktop acts with exactly the authority you have in the terminal, and consent is always answered in the terminal.
+<img width="100%" src="docs/images/desktop-app/gentle-shell-app-session.jpg" alt="The Gentle Shell desktop app running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
 
-- **Every session on your machine**, in two sidebar sections: **Herdr** (running in this window, with the Chat | Terminal switch) and **TUI** (running in any other terminal, such as Herdr TUI or Ghostty; you can still write to it from the chat).
-- **Needs you** pinned at the top of the sidebar, with a notification, whenever a session waits for an answer.
-- **A minimal chat** like the TUI's: every tool, diff or subagent is one line that expands (`⌘O` expands or collapses all).
-- **Plan usage and model profiles**: every usage window the TUI shows, and switching profiles from the header.
-- **Remote machines** from Herdr (**Add machine**), and **light and dark** themes that follow Herdr and the system.
+<p align="center"><sub>A real session: the agent fixes <code>src/timer.js</code>, runs the tests and reports, while the sidebar tracks the files and changes.</sub></p>
 
-```bash
-gentle-shell desktop              # install what is missing (asks first), then open the window
-gentle-shell desktop --status     # versions and what is installed
-gentle-shell desktop --uninstall  # remove our mods, layout and shortcuts; Herdr stays
-```
+The Gentle Shell app ([gentle-shell-gpui](https://github.com/Gentleman-Programming/gentle-shell-gpui)) is Gentle Shell in a native window, built in Rust with [GPUI](https://gpui.rs): your agents, terminals, files and previews in one desktop app for macOS, Windows and Linux. It does not reimplement Gentle Shell: each tab runs `gentle-shell --mode rpc`, so el Gentleman, ODD, Gentle Agents, permissions, Engram memory, review, skills and every extension work as they do in the terminal.
 
-To try it before it reaches a release, switch to the main channel first with `gentle-shell upgrade --channel main`, then run `gentle-shell desktop`. Sessions that were already open show up after you restart them.
+- **Workspaces, tabs and tiling panes**: one workspace per project, with agent, terminal and file panes side by side; agents in other workspaces keep running while you switch.
+- **A chat built for agents**: tool calls, diffs and subagents as cards that expand, with the model, effort and cost in the composer.
+- **Files, changes and branches** in a sidebar next to the conversation.
+- **Setup on first run**: the app checks what is missing (Node.js, Gentle Shell, a signed-in provider) and installs what it can in place.
 
-Requires macOS on Apple silicon or Linux (x86_64, arm64); Gentle Shell installs Herdr app 0.1.16 for you, checked against a pinned SHA-256. On Windows, install Herdr app with its official installer first.
+**[Download the latest release →](https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest)**
 
-**[Docs →](docs/gentle-shell-desktop.md)**
+| Your computer | Download | Then |
+| --- | --- | --- |
+| **macOS** | `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) | Open it and drag **Gentle Shell** onto **Applications**. The app is not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**. |
+| **Windows** | `gentle-shell-gpui-<version>-windows-x86_64-setup.exe` | Run it; it installs for your user only, without admin rights. If SmartScreen warns: **More info** → **Run anyway**. |
+| **Linux** | `gentle-shell-gpui-<version>-linux-x86_64.tar.gz` | Extract it and run `gentle-shell-gpui-<version>/gentle-shell-gpui`. It needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian or Ubuntu). |
+
+To check a download, compare its SHA-256 with `SHA256SUMS` in the same release. Later versions install from inside the app.
+
+**[Docs →](https://github.com/Gentleman-Programming/gentle-shell-gpui#readme)**
+
+---
 
 <p align="center">
   <img src="docs/assets/brand/terminal-divider.svg" width="480" alt="">
@@ -371,6 +367,12 @@ Requires macOS on Apple silicon or Linux (x86_64, arm64); Gentle Shell installs 
 <a id="control"></a>
 
 ## Control
+
+### Gentle Momentum — Pick up unfinished work
+
+If the agent stops after starting a task, you may not need to type “continue.” With Gentle Todo enabled, **Momentum is on by default** in the primary session. At the first eligible stop within ten minutes of your prompt, it gives the agent one visible chance to reassess newly actionable tasks. It skips blocked plans and never grants new permissions. The extra turn can use more tokens.
+
+Check with `/gentle:momentum status`. Use `/gentle:momentum off` to disable it for this session or `/gentle:momentum on` to restore it. Starting, resuming or reloading a session restores the default. [When Momentum runs](docs/work-continuity.md#gentle-momentum) · [Benchmark and limitations](docs/gentle-momentum-benchmark.md)
 
 ### Permission modes — Normal, Auto, or YOLO
 
@@ -467,9 +469,9 @@ The first-party `nan` provider is included; no third-party provider package is r
 
 - **Login:** Both login routes await explicit API-key input; blank or whitespace-only entries fail without saving a credential, and surrounding whitespace is trimmed. Cancellation leaves the stored key unchanged. Stored keys take precedence over `NAN_API_KEY`.
 - **Streaming:** Pi streams chat completions through its OpenAI-compatible provider.
-- **Model discovery:** Model discovery intersects NaN's authenticated `/v1/models` response with a maintained subset of known chat IDs from the [official model documentation](https://nan.builders/docs/models); unknown and non-chat IDs are omitted. A successful response with no known chat IDs stays empty. Documented context, reasoning, and text/image capabilities are preserved with conservative numeric bounds for abbreviated limits; audio input is not advertised by Pi.
-- **Offline fallback:** Before a successful refresh, the known chat catalog is available in `/gentle:profiles`: `glm5.3`, `deepseek-v4-flash`, `glm5.3-flash`, `qwen3.8-flash`, `mimo-v2.6-flash`, `gemma4`, `qwen3.6`, `kimi-k3.1-pro`, `qwen3.8-max`, `deepseek-v4-pro`, and `hy4`. The fallback declares support, not proof of access for your key. A successful key-scoped list remains authoritative (including an empty list), even offline or after a failed refresh; changing credentials resets it to the fallback until discovery succeeds for the new key.
-- **Output caps:** Pi configures 32,768 for GLM 5.3, GLM 5.3 Flash, MiMo and the four new models; 131,072 for DeepSeek V4 Flash; 65,536 for Gemma 4 and Qwen 3.6; and 131,000 for Qwen 3.8 Flash. The four new models' documented maxima are 1M (Kimi K3.1 Pro), 131K (Qwen 3.8 Max), 393K (DeepSeek V4 Pro), and 64K (Hy4); these are not Pi's configured caps. Reasoning and the answer share the total output budget. DeepSeek V4 Flash retains `max_tokens` for compatibility, although NaN accepts both that field and `max_completion_tokens` as total budgets; Qwen uses the latter, not a visible-answer-only cap.
+- **Model discovery:** Model discovery intersects NaN's authenticated `/v1/models` response with a maintained subset of known chat IDs from the [official model documentation](https://nan.builders/docs/models); unknown and non-chat IDs are omitted. A successful response with no known chat IDs stays empty. Documented context, reasoning, and text/image capabilities are preserved with conservative numeric bounds for abbreviated limits; audio input is not advertised by Pi. GLM 5.3 (`glm5.3`) is text-only: NaN rejects image input with HTTP 400. NaN's GPT models (`gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`) are not offered: on chat completions they reject function tools (Terra accepts them only with thinking `off`, which sends `none`), and every agent request carries tools.
+- **Offline fallback:** Before a successful refresh, the known chat catalog is available in `/gentle:profiles`: `glm5.3`, `deepseek-v4-flash`, `glm5.3-flash`, `qwen3.8-flash`, `mimo-v2.6-flash`, `hy4-flash`, `kimi-k3.1-pro`, `qwen3.8-max`, `qwen4-max`, `deepseek-v4-pro`, `hy4`, `qwen4-35b-a3b`, `gemma4`, `qwen3.6`, `glm5.4`, `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5`. The fallback declares support, not proof of access for your key. A successful key-scoped list remains authoritative (including an empty list), even offline or after a failed refresh; changing credentials resets it to the fallback until discovery succeeds for the new key.
+- **Output caps:** Reasoning and the answer share the total output budget. Pi configures 32,768 for GLM 5.3 and MiMo V2.6 Flash; 64,000 for Hy4 and Hy4 Flash; 65,536 for Gemma 4, Qwen 3.6 and Qwen 4 35B A3B; 128,000 for Claude Haiku 5.5, Claude Sonnet 5.5 and Claude Opus 5.5; 131,000 for Qwen 3.8 Flash, Qwen 3.8 Max and Qwen 4 Max; 131,072 for GLM 5.3 Flash and GLM 5.4; 393,000 for DeepSeek V4 Pro; 393,216 for DeepSeek V4 Flash; and 1,000,000 for Kimi K3.1 Pro. DeepSeek V4 Flash retains `max_tokens` for compatibility, although NaN accepts both that field and `max_completion_tokens` as total budgets; Qwen uses the latter, not a visible-answer-only cap.
 - **Pricing:** NaN does not publish per-token prices for this catalog. Pi requires numeric costs, so the zero rates are placeholders, not a claim that usage is free.
 - **Usage panel:** `/gentle:usage` (<kbd>Alt+U</kbd>) shows NaN's per-model token quota, not your credit balance, which NaN API keys cannot read. Only models in the maintained catalog appear (retired models such as `glm5.2` are hidden). The status bar shows the active model's own quota (or its family's), never a cross-model total, and these quota readings never put a NaN model on fallback cooldown.
 - **Not included:** NaN MCP search and media bridges are not included.
@@ -481,8 +483,9 @@ Thinking levels follow NaN's [reasoning contract](https://nan.builders/docs/mode
 | GLM 5.3 / GLM 5.3 Flash | Always reason: `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` are available; `off` is hidden. |
 | Qwen 3.6 / Gemma 4 | `off` sends `none`; `minimal` also disables reasoning. On chat, `low`, `medium`, `high`, `xhigh`, and `max` cap reasoning at 2,048, 8,192, 16,384, 32,768, and 32,768 tokens respectively. |
 | DeepSeek V4 Flash / Qwen 3.8 Flash | `off` sends `none`; `minimal` through `max` are depth **hints**, not hard caps. |
-| MiMo V2.6 Flash | `off` sends `none`; `minimal` aliases `low` and `xhigh` aliases `max`. |
-| Kimi K3.1 Pro / Qwen 3.8 Max / DeepSeek V4 Pro / Hy4 | `off` sends `none` and `minimal` through `max` are accepted; NaN does not specify their per-level depth semantics. |
+| GLM 5.4 | Always reasons and accepts only `low`, `high`, and `max`: `off` is hidden, `minimal` sends `low`, `medium` sends `high`, and `xhigh` sends `max`. |
+| MiMo V2.6 Flash / Claude Haiku 5.5 / Claude Sonnet 5.5 / Claude Opus 5.5 | `off` sends `none`; `minimal` aliases `low` and `xhigh` aliases `max`. |
+| Kimi K3.1 Pro / Qwen 3.8 Max / Qwen 4 Max / DeepSeek V4 Pro / Hy4 / Hy4 Flash / Qwen 4 35B A3B | `off` sends `none` and `minimal` through `max` are accepted; NaN does not specify their per-level depth semantics. |
 
 NaN defaults Hy4 to `low` only if the API request omits `reasoning_effort`; an explicit effort wins. Pi's `off` sends `none` rather than relying on that server default. The shell shows the selected Pi effort, not a guarantee of the actual reasoning depth.
 
@@ -537,6 +540,7 @@ Thinking levels for the smart-routing model: `off` omits `reasoning_effort` (the
 | If you… | Use |
 | :--- | :--- |
 | Want the simplest setup, no terminal needed | [Download and double-click](#easiest-download-and-double-click-no-terminal-needed) |
+| Want a desktop app instead of a terminal | [Gentle Shell app](#gentle-shell-app) |
 | Work from a clone of this repository | [Path C: browser installer from a checkout](#path-c-browser-installer-from-a-checkout) |
 | Are comfortable with npm and want Pi left untouched | [Path A: standalone `gentle-shell`](#path-a-standalone-gentle-shell-recommended-no-pi-changes) |
 | Already use Pi and want the package inside it | [Path B: inside an existing pi](#path-b-inside-an-existing-pi) |
@@ -746,7 +750,7 @@ Start with the product-facing destination, then move into the operational refere
 | Destination | Purpose |
 | --- | --- |
 | [gentle-shell reference](docs/gentle-shell.md) | Workspace layout, changes, usage, agents, and todo interactions. |
-| [Gentle Shell Desktop](docs/gentle-shell-desktop.md) | Install, controls, shortcuts, safety and troubleshooting for the Herdr app window. |
+| [Gentle Shell app](https://github.com/Gentleman-Programming/gentle-shell-gpui#readme) | The native desktop app (gentle-shell-gpui) for macOS, Windows and Linux: download, first run, workspaces and panes. |
 | [ODD workflow](docs/readme-reference.md#organic-driven-development) · [Technical reference](docs/readme-reference.md) | Everyday work and recovery, installation, configuration, commands, and contributor detail. |
 | [Installation wizard (preview)](docs/install-wizard.md) | How the browser installer checks your computer, what it installs on the release and main channels, its security model, and what is still being verified. |
 | [Removing Gentle Shell](docs/gentle-shell-uninstall.md) | What `gentle-shell self-uninstall` removes, keeps and never touches. |

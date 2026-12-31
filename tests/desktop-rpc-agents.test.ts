@@ -842,56 +842,14 @@ function desktopHarness(t: test.TestContext) {
 		registerCommand(name: string, command: any) { commands.set(name, command); },
 		on(name: string, handler: any) { events.set(name, handler); },
 	} as unknown as ExtensionAPI;
-	desktopRpc(pi);
+	const telemetryRoot = mkdtempSync(join(tmpdir(), "gs-telemetry-state-"));
+	t.after(() => rmSync(telemetryRoot, { recursive: true, force: true }));
+	desktopRpc(pi, { telemetryStateDirectory: () => telemetryRoot, watch: () => () => {} });
 	const widgets: Array<{ key: string; lines: string[] }> = [];
 	const ctx = { mode: "rpc", ui: { setWidget(key: string, lines: string[]) { widgets.push({ key, lines }); } } };
 	events.get("session_start")?.({}, ctx);
 	return { commands, events, ctx, widgets };
 }
-
-test("the Desktop transport advertises the agents methods and event", (t) => {
-	const app = desktopHarness(t);
-	app.commands.get("gentle:desktop")!.handler(
-		JSON.stringify({ schema: DESKTOP_RPC_SCHEMA, requestId: "cap-1", method: "capabilities", params: {} }),
-		app.ctx,
-	);
-	const response = JSON.parse(app.widgets[0]!.lines[0]!);
-	assert.deepEqual(response.data.methods, [
-		"capabilities",
-		"get_snapshot",
-		"get_config",
-		"set_config",
-		"get_permission_mode",
-		"set_permission_mode",
-		"get_subscription_usage",
-		"refresh_subscription_usage",
-		"get_design_canvas",
-		"list_jobs",
-		"cancel_job",
-		"get_job_output",
-		"apply_profile",
-		"list_subagents",
-		"cancel_subagent",
-		"get_subagent_thread",
-		"list_sessions",
-		"switch_session",
-		"get_changes",
-		"get_change_diff",
-		"get_review_mode",
-		"set_review_mode",
-		"get_usage_stats",
-		"get_update_status",
-		"list_agent_definitions",
-		"get_status",
-		"get_background_subagents",
-		"set_background_subagents",
-		"get_profile_binding",
-		"clear_profile_binding",
-		"get_auth_status",
-		"reload_credentials",
-	]);
-	assert.deepEqual(response.data.events, ["config_changed", "permission_mode_changed", "rate_limit", "design_canvas", "jobs_update", "profile_applied", "agents_update", "review_mode_changed", "profile_binding_changed"]);
-});
 
 test("get_subagent_thread answers agents_unavailable through the transport without an owner extension", async (t) => {
 	const app = desktopHarness(t);

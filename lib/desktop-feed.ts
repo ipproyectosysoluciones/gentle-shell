@@ -1,7 +1,7 @@
-// Gentle Shell Desktop feed (odd/tasks/herdr-desktop.md T4, S2): the pure half
+// Desktop feed: the pure half
 // of the per-session snapshot publisher. Every live Gentle Shell session writes
-// one bounded JSON document describing what its TUI shows, so the Herdr app
-// mods (S5, S7) can render the same information out of process.
+// one bounded JSON document describing what its TUI shows, so external
+// clients can render the same information out of process.
 //
 // Everything here is pure: the extension (extensions/gentle-desktop-feed.ts)
 // collects raw state from the existing owners and hands it to
@@ -16,11 +16,15 @@ import type { SessionStats } from "./shell-stats.ts";
 import type { DesktopJobEntry } from "./desktop-rpc-jobs.ts";
 import type { DesktopAgentEntry } from "./desktop-rpc-agents.ts";
 import type { DesktopUsageEntry } from "./desktop-rpc-usage.ts";
+import { allowsCustomResponse } from "./desktop-feed-answers.ts";
+import type { OpenDialog } from "./desktop-feed-dialogs.ts";
 import { oddPhaseLabel, type OddPhase } from "./odd-phase.ts";
 import { profileRoutingRows, readProfileOrchestrator, type OrchestratorMode } from "./agent-profiles.ts";
 import type { AgentModelConfig } from "./model-routing-authority.ts";
+import type { PersonaMode } from "./persona-config.ts";
 import { CODEX_PROVIDER, providerNote, USAGE_FETCH_FAILED_NOTE } from "./shell-usage.ts";
 import { FINISHED_STATUSES } from "./agents-protocol.ts";
+import { extensionCommandWorksOverRpc } from "./desktop-command-rpc.ts";
 
 export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
 /** Coalescing window: a burst of changes becomes one write at most this late. */
@@ -74,31 +78,34 @@ export const DESKTOP_FEED_QUESTION_TOOLS = ["ask_user_choice", "ask_user_questio
  * `terminal`: the command shows its result or a picker in the TUI, so the
  * desktop shows the Terminal after sending it. `args`: the command needs an
  * argument, so the desktop puts it in the composer instead of sending it.
+ * `rpc`: Pi's RPC protocol has a matching command (modes/rpc/rpc-mode.js, named
+ * after each entry), so an RPC client can do the same without the TUI; typing
+ * the slash command into an RPC session's `prompt` does not run a built-in.
  */
-export const DESKTOP_FEED_BUILTIN_COMMANDS: ReadonlyArray<{ name: string; description: string; args: string | null; terminal: boolean }> = [
-	{ name: "new", description: "Start a new session", args: null, terminal: false },
-	{ name: "resume", description: "Resume another session", args: null, terminal: true },
-	{ name: "fork", description: "Create a new fork from a previous user message", args: null, terminal: true },
-	{ name: "clone", description: "Duplicate the current session at the current position", args: null, terminal: false },
-	{ name: "tree", description: "Navigate session tree (switch branches)", args: null, terminal: true },
-	{ name: "compact", description: "Manually compact the session context", args: null, terminal: true },
-	{ name: "name", description: "Set session display name", args: "<name>", terminal: false },
-	{ name: "export", description: "Export session (HTML default, or specify path: .html/.jsonl)", args: null, terminal: true },
-	{ name: "session", description: "Show session info and stats", args: null, terminal: true },
-	{ name: "copy", description: "Copy last agent message to clipboard", args: null, terminal: false },
-	{ name: "model", description: "Select model (opens selector UI)", args: null, terminal: true },
-	{ name: "thinking", description: "Set thinking level", args: null, terminal: true },
-	{ name: "scoped-models", description: "Enable/disable models for Ctrl+P cycling", args: null, terminal: true },
-	{ name: "settings", description: "Open settings menu", args: null, terminal: true },
-	{ name: "hotkeys", description: "Show all keyboard shortcuts", args: null, terminal: true },
-	{ name: "reload", description: "Reload keybindings, extensions, skills, prompts, themes, and context files", args: null, terminal: true },
-	{ name: "import", description: "Import a JSONL session, preserving its ID and working directory", args: null, terminal: true },
-	{ name: "share", description: "Share session via a Radius artifact or a GitHub gist", args: null, terminal: true },
-	{ name: "changelog", description: "Show changelog entries", args: null, terminal: true },
-	{ name: "trust", description: "Save project trust decision for future sessions", args: null, terminal: true },
-	{ name: "login", description: "Configure provider authentication", args: null, terminal: true },
-	{ name: "logout", description: "Remove provider authentication", args: null, terminal: true },
-	{ name: "bug", description: "Report a bug to the Pi developers", args: "<description>", terminal: true },
+export const DESKTOP_FEED_BUILTIN_COMMANDS: ReadonlyArray<{ name: string; description: string; args: string | null; terminal: boolean; rpc: boolean }> = [
+	{ name: "new", description: "Start a new session", args: null, terminal: false, rpc: true }, // RPC: new_session
+	{ name: "resume", description: "Resume another session", args: null, terminal: true, rpc: false },
+	{ name: "fork", description: "Create a new fork from a previous user message", args: null, terminal: true, rpc: true }, // RPC: get_fork_messages + fork
+	{ name: "clone", description: "Duplicate the current session at the current position", args: null, terminal: false, rpc: true }, // RPC: clone
+	{ name: "tree", description: "Navigate session tree (switch branches)", args: null, terminal: true, rpc: false },
+	{ name: "compact", description: "Manually compact the session context", args: null, terminal: true, rpc: true }, // RPC: compact
+	{ name: "name", description: "Set session display name", args: "<name>", terminal: false, rpc: true }, // RPC: set_session_name
+	{ name: "export", description: "Export session (HTML default, or specify path: .html/.jsonl)", args: null, terminal: true, rpc: true }, // RPC: export_html
+	{ name: "session", description: "Show session info and stats", args: null, terminal: true, rpc: true }, // RPC: get_session_stats
+	{ name: "copy", description: "Copy last agent message to clipboard", args: null, terminal: false, rpc: true }, // RPC: get_last_assistant_text
+	{ name: "model", description: "Select model (opens selector UI)", args: null, terminal: true, rpc: true }, // RPC: get_available_models + set_model
+	{ name: "thinking", description: "Set thinking level", args: null, terminal: true, rpc: true }, // RPC: set_thinking_level
+	{ name: "scoped-models", description: "Enable/disable models for Ctrl+P cycling", args: null, terminal: true, rpc: false },
+	{ name: "settings", description: "Open settings menu", args: null, terminal: true, rpc: false },
+	{ name: "hotkeys", description: "Show all keyboard shortcuts", args: null, terminal: true, rpc: false },
+	{ name: "reload", description: "Reload keybindings, extensions, skills, prompts, themes, and context files", args: null, terminal: true, rpc: false },
+	{ name: "import", description: "Import a JSONL session, preserving its ID and working directory", args: null, terminal: true, rpc: false },
+	{ name: "share", description: "Share session via a Radius artifact or a GitHub gist", args: null, terminal: true, rpc: false },
+	{ name: "changelog", description: "Show changelog entries", args: null, terminal: true, rpc: false },
+	{ name: "trust", description: "Save project trust decision for future sessions", args: null, terminal: true, rpc: false },
+	{ name: "login", description: "Configure provider authentication", args: null, terminal: true, rpc: false },
+	{ name: "logout", description: "Remove provider authentication", args: null, terminal: true, rpc: false },
+	{ name: "bug", description: "Report a bug to the Pi developers", args: "<description>", terminal: true, rpc: false },
 ];
 
 /** The desktop RPC's own machine channel: not a command a person runs. */
@@ -139,12 +146,23 @@ export interface DesktopFeedQuestionOption {
 	description: string | null;
 }
 
+/** What the agent said about its question; null for each part it did not give. */
+export interface DesktopFeedQuestionContext {
+	happening: string | null;
+	done: string | null;
+	risk: string | null;
+	recommendation: string | null;
+	ifUnanswered: string | null;
+}
+
 export interface DesktopFeedQuestion {
 	question: string;
 	header: string | null;
 	options: DesktopFeedQuestionOption[];
 	multi: boolean;
 	custom: boolean;
+	/** Null when the agent gave none, and for dialogs and blockers. */
+	context: DesktopFeedQuestionContext | null;
 }
 
 export interface DesktopFeedPendingQuestion {
@@ -158,6 +176,7 @@ export interface DesktopFeedPendingQuestion {
 	options: DesktopFeedQuestionOption[];
 	multi: boolean;
 	custom: boolean;
+	context: DesktopFeedQuestionContext | null;
 	/** Every question of a questionnaire (one entry for a single choice). */
 	questions: DesktopFeedQuestion[];
 	/** The pi dialog kind for `prompt` (select, confirm, input, editor, custom). */
@@ -215,8 +234,8 @@ export interface DesktopFeedSnapshot {
 		effort: string | null;
 		profile: { name: string | null; tier: "standard" | "fast" | null };
 	};
-	/** No reachable owner today: the persona lives inside gentle-ai.ts (see the T4 report). */
-	persona: null;
+	/** The active persona (lib/persona-config.ts), or null when it could not be read. */
+	persona: PersonaMode | null;
 	context: { percent: number | null; tokens: number | null; window: number | null } | null;
 	cost: { total: number; subscription: boolean };
 	/**
@@ -295,9 +314,12 @@ export interface DesktopFeedSnapshot {
 	 * The session's slash commands: pi's built-ins, then its registry (extension
 	 * commands, prompt templates, skills) in pi's order. Extension commands show
 	 * their result in the TUI (`terminal`); prompts and skills answer in the chat.
+	 * `rpc`: the command works from an RPC client (lib/desktop-command-rpc.ts for
+	 * extension commands, Pi's matching RPC command for built-ins; prompts and
+	 * skills expand through Pi's `prompt`); false when undeclared.
 	 */
 	commands: {
-		items: Array<{ name: string; description: string | null; args: string | null; terminal: boolean; source: "builtin" | "extension" | "prompt" | "skill" }>;
+		items: Array<{ name: string; description: string | null; args: string | null; terminal: boolean; rpc: boolean; source: "builtin" | "extension" | "prompt" | "skill" }>;
 		truncated: boolean;
 	};
 }
@@ -356,6 +378,8 @@ export interface DesktopFeedInput {
 	thinkingLevel: string | undefined;
 	subscription: boolean;
 	profile: { name: string | undefined; tier: "standard" | "fast" | undefined; catalog?: DesktopFeedProfileCatalog };
+	/** The active persona; undefined publishes null. */
+	persona?: PersonaMode;
 	context: { percent: number | null; tokens: number | null; contextWindow: number } | undefined;
 	/** The session's own provider, as the usage owner reports it. */
 	usage: DesktopUsageEntry | undefined;
@@ -406,6 +430,14 @@ function questionOptions(value: unknown): DesktopFeedQuestionOption[] {
 	});
 }
 
+function questionContext(value: unknown): DesktopFeedQuestionContext | null {
+	const data = record(value);
+	// Control characters go first, so a text of only those and spaces is blank.
+	const text = (part: unknown) => optionalText(clipText(part, Infinity).trim());
+	const context = { happening: text(data.happening), done: text(data.done), risk: text(data.risk), recommendation: text(data.recommendation), ifUnanswered: text(data.ifUnanswered) };
+	return Object.values(context).some((part) => part !== null) ? context : null;
+}
+
 /**
  * The open question an ask tool call shows, from its call arguments, or
  * undefined for any other tool. The toolCallId is kept so T7 can answer it.
@@ -416,26 +448,34 @@ export function pendingQuestionFromTool(toolName: string, toolCallId: string, ar
 	let questions: DesktopFeedQuestion[];
 	if (toolName === "ask_user_choice") {
 		kind = "choice";
-		questions = [{ question: clipText(input.question, DESKTOP_FEED_LIMITS.question), header: null, options: questionOptions(input.options), multi: false, custom: input.allowCustomResponse === true }];
+		questions = [{ question: clipText(input.question, DESKTOP_FEED_LIMITS.question), header: null, options: questionOptions(input.options), multi: false, custom: allowsCustomResponse(input.allowCustomResponse), context: questionContext(input.context) }];
 	} else if (toolName === "ask_user_question") {
 		kind = "questionnaire";
 		const raw = Array.isArray(input.questions) ? input.questions.slice(0, DESKTOP_FEED_LIMITS.questions) : [];
 		// The questionnaire view always offers its free-text row ("Type something.").
 		questions = raw.map((entry) => {
 			const data = record(entry);
-			return { question: clipText(data.question, DESKTOP_FEED_LIMITS.question), header: optionalText(data.header), options: questionOptions(data.options), multi: data.multiSelect === true, custom: true };
+			return { question: clipText(data.question, DESKTOP_FEED_LIMITS.question), header: optionalText(data.header), options: questionOptions(data.options), multi: data.multiSelect === true, custom: true, context: questionContext(data.context) };
 		});
 	} else return undefined;
-	const first = questions[0] ?? { question: "", header: null, options: [], multi: false, custom: false };
+	const first = questions[0] ?? { question: "", header: null, options: [], multi: false, custom: false, context: null };
 	const desktop = !terminalOnly && questions.length === 1 && !first.multi && first.options.length > 0;
 	return { kind, tool: toolName, toolCallId: clipText(toolCallId), ...first, questions, promptKind: null, terminalOnly: !desktop, openedAt: new Date(now).toISOString() };
+}
+
+/** An open dialog the desktop may answer by its id (lib/desktop-feed-dialogs.ts; remote-dialog-answers S1, S3). */
+export function pendingDialog(dialog: OpenDialog): DesktopFeedPendingQuestion {
+	const question = clipText(dialog.title, DESKTOP_FEED_LIMITS.question);
+	const header = dialog.message ? clipText(dialog.message, DESKTOP_FEED_LIMITS.question) : null;
+	const options = dialog.options.slice(0, DESKTOP_FEED_LIMITS.options).map((label) => ({ label: clipText(label), description: null }));
+	return { kind: "prompt", tool: null, toolCallId: dialog.id, question, header, options, multi: false, custom: dialog.custom, context: null, questions: [{ question, header, options, multi: false, custom: dialog.custom, context: null }], promptKind: dialog.kind, terminalOnly: false, openedAt: new Date(dialog.openedAt).toISOString() };
 }
 
 /** A pi extension dialog (select/confirm/input/editor) or a content-free blocker (consent, guarded command). */
 export function pendingPrompt(kind: "prompt" | "consent", title: string | undefined, promptKind: string | undefined, now: number): DesktopFeedPendingQuestion {
 	const question = clipText(title ?? "", DESKTOP_FEED_LIMITS.question);
 	const custom = promptKind === "input" || promptKind === "editor";
-	return { kind, tool: null, toolCallId: null, question, header: null, options: [], multi: false, custom, questions: [{ question, header: null, options: [], multi: false, custom }], promptKind: promptKind ?? null, terminalOnly: true, openedAt: new Date(now).toISOString() };
+	return { kind, tool: null, toolCallId: null, question, header: null, options: [], multi: false, custom, context: null, questions: [{ question, header: null, options: [], multi: false, custom, context: null }], promptKind: promptKind ?? null, terminalOnly: true, openedAt: new Date(now).toISOString() };
 }
 
 // ---- Snapshot builder ----
@@ -601,7 +641,9 @@ function shapeCommands(registry: readonly DesktopFeedCommandInput[]): DesktopFee
 		if (items.length >= DESKTOP_FEED_LIMITS.commands) { truncated = true; break; }
 		seen.add(name);
 		const source = command.source === "prompt" || command.source === "skill" ? command.source : "extension";
-		items.push({ name, description: optionalText(command.description, DESKTOP_FEED_LIMITS.commandText), args: null, terminal: source === "extension", source });
+		// Prompt templates and skills expand through Pi's `prompt` in any mode (agent-session.js `prompt`).
+		const rpc = source === "extension" ? extensionCommandWorksOverRpc(name) : true;
+		items.push({ name, description: optionalText(command.description, DESKTOP_FEED_LIMITS.commandText), args: null, terminal: source === "extension", rpc, source });
 	}
 	return { items, truncated };
 }
@@ -638,7 +680,7 @@ export function buildDesktopFeedSnapshot(input: DesktopFeedInput): DesktopFeedSn
 			effort: optionalText(effort),
 			profile: { name: optionalText(input.profile.name), tier: input.profile.tier ?? null },
 		},
-		persona: null,
+		persona: input.persona ?? null,
 		context: input.context ? { percent: finiteOrNull(input.context.percent), tokens: finiteOrNull(input.context.tokens), window: finiteOrNull(input.context.contextWindow) } : null,
 		cost: { total: finite(input.stats.cost), subscription: input.subscription },
 		usage: usageSection(input.usage, input.usageProviders),

@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripAnsi } from "../lib/terminal-theme.ts";
 import { domainHashV1 } from "../lib/review-canonical.ts";
 import { canonicalHash } from "../lib/review-transaction.ts";
+import { createExplorationBudget } from "../lib/exploration-budget.ts";
+import { inferOddPhase } from "../lib/odd-phase-inference.ts";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const { createGentleAiExtension } = await import(pathToFileURL(join(ROOT, "extensions/gentle-ai.ts")).href);
@@ -214,7 +216,6 @@ const ownedFixtureRoots = [];
 const previousFixtureEnvironment = new Map([
 	"HOME", "USERPROFILE", "XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR",
 	"GENTLE_PI_CONFIG_HOME", "GENTLE_PI_AGENT_HOME", "GENTLE_PI_TEST_ASSETS_DIR",
-	"GENTLE_PI_AGENTS_PARENT_PERMISSION_FD",
 ].map((key) => [key, process.env[key]]));
 
 async function loadExtensions(pi, fixtureDependencies) {
@@ -240,9 +241,6 @@ async function run() {
 	process.env.USERPROFILE = globalAgentHome;
 	process.env.XDG_CONFIG_HOME = join(globalAgentHome, "xdg");
 	process.env.PI_CODING_AGENT_DIR = join(globalAgentHome, "pi");
-	// Discovery still exercises the default exports under the actual worker
-	// role, but must never acquire the worker's parent-permission channel.
-	delete process.env.GENTLE_PI_AGENTS_PARENT_PERMISSION_FD;
 	const fixtureDependencies = {
 		nativeReviewCli: {},
 		processEnv: {
@@ -451,6 +449,30 @@ async function run() {
 		discovered.extensions.some((extension) => extension.resolvedPath.endsWith(join("extensions", "nan-provider.ts"))),
 		"declared extension directory must discover the NaN provider",
 	);
+
+	{
+		const toolName = "mcp__codegraph__codegraph_query";
+		const input = { query: "extension registration" };
+		const budget = createExplorationBudget();
+		const session = "optional-mcp";
+		budget.start(session);
+		budget.call(session, "discovery", toolName);
+		const notice = budget.result(session, {
+			toolCallId: "discovery", toolName, input, isError: false,
+			content: [{ type: "text", text: "result" }],
+		});
+		assert.deepEqual({
+			nativeToolRegistered: discovered.extensions.some(extension => extension.tools.has("codegraph")),
+			notice,
+			discovery: budget.facts(session),
+			phase: inferOddPhase(toolName, input),
+		}, {
+			nativeToolRegistered: false,
+			notice: undefined,
+			discovery: { lookups: 1, textBytes: 6 },
+			phase: "exploring",
+		}, "the packaged runtime has no native CodeGraph tool and still recognizes optional MCP discovery");
+	}
 
 	const nativeNan = discovered.runtime.pendingNativeProviderRegistrations
 		.find((entry) => entry.provider.id === "nan")?.provider;
@@ -1051,8 +1073,8 @@ async function run() {
 		assert.equal(existsSync(installedExplorePath), true);
 		assert.deepEqual(
 			readAgentDefinition(await readFile(installedExplorePath, "utf8")),
-			{ name: "gentle-ai-explore", tools: ["read", "grep", "find", "codegraph", "web_enable", "web_search", "source_check", "fetch_content", "get_search_content", "codemode", "mcp__codegraph__codegraph_explore"] },
-			"isolated package installation must declare the explorer's local and direct web scope",
+			{ name: "gentle-ai-explore", tools: ["read", "grep", "find", "bash", "web_enable", "web_search", "source_check", "fetch_content", "get_search_content", "codemode"] },
+			"isolated package installation must declare the explorer's local, read-only shell and direct web scope",
 		);
 		const installedRiskSource = await readFile(
 			join(globalAgentHome, "agents", "review-risk.md"),

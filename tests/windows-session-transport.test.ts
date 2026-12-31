@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { Socket } from "node:net";
 import test from "node:test";
-import { FIXED_WINDOWS_POWERSHELL, WindowsActiveSessionClient, WindowsActiveSessionListener, WindowsSessionPresenceRegistry, WindowsSessionTransportHost, parseWindowsHostFrame, parseWindowsHostNotification } from "../lib/windows-session-transport.ts";
-import type { PresenceRecord } from "../lib/agents-session-transport.ts";
+import { FIXED_WINDOWS_POWERSHELL, WindowsActiveSessionClient, WindowsActiveSessionListener, WindowsSessionPresenceRegistry, WindowsSessionTransportHost, isWindowsSessionBootstrapDiagnosticCode, parseWindowsHostFrame, parseWindowsHostNotification } from "../lib/windows-session-transport.ts";
+import { ActiveSessionClientError, encodeAckFrame, SessionPresenceError, type PresenceRecord } from "../lib/agents-session-transport.ts";
 
 class FakeTransportChild extends EventEmitter {
 	stdin = Object.assign(new EventEmitter(), { writable: true, endCalls: 0, write: (line: string, callback: (error?: Error) => void) => { this.lines.push(line); callback(); return true; }, end: () => { this.stdin.endCalls++; } });
@@ -490,6 +490,23 @@ function createListenerBridge() {
 	return { child, host, registry, emit };
 }
 
+test("Windows registry keeps a busy helper list reply distinct from an unavailable host", async () => {
+	const bridge = createListenerBridge();
+	const ready = bridge.host.start();
+	bridge.emit('{"requestId":"start-1","ok":true,"result":{"state":"partial"}}');
+	await ready;
+	// Over its bound, the helper refuses the list; a list caller must tell that apart
+	// from a host that is simply gone, which stays the generic I/O failure.
+	const lastRequestId = () => (JSON.parse(bridge.child.lines.at(-1) ?? "{}") as { requestId?: string }).requestId;
+	const busy = bridge.registry.listActivations();
+	bridge.emit(`{"requestId":"${lastRequestId()}","ok":false,"error":"busy"}`);
+	await assert.rejects(busy, (error: unknown) => error instanceof SessionPresenceError && error.code === "busy");
+	const unavailable = bridge.registry.listActivations();
+	bridge.emit(`{"requestId":"${lastRequestId()}","ok":false,"error":"unavailable"}`);
+	await assert.rejects(unavailable, (error: unknown) => error instanceof SessionPresenceError && error.code === "io_error");
+	bridge.child.emit("exit", 1, null);
+});
+
 async function startBridgeListener(bridge: ReturnType<typeof createListenerBridge>, listener: WindowsActiveSessionListener, requestId: string, createdAt: number) {
 	const starting = listener.start();
 	bridge.emit(`{"requestId":"${requestId}","ok":true,"result":{"version":1,"sessionId":"recipient","endpoint":"${testEndpoint.replaceAll("\\", "\\\\")}","createdAt":${createdAt}}}`);
@@ -797,6 +814,86 @@ test("Windows host classifies known bootstrap stderr markers into sanitized code
 	child.emit("close", 1, null);
 });
 
+test("Windows host reports disabled PowerShell scripts from chunked startup stderr even after exit", async () => {
+	const child = new FakeTransportChild();
+	const codes: string[] = [];
+	const launches: unknown[][] = [];
+	const host = new WindowsSessionTransportHost({
+		runtimeScript: "C:\\fixture\\transport.ps1",
+		spawnProcess: (...args) => { launches.push(args); return child as never; },
+		onBootstrapDiagnostic: (code) => { if (isWindowsSessionBootstrapDiagnosticCode(code)) codes.push(code); return undefined; },
+	});
+	const starting = host.start();
+	child.stderr.emit("data", Buffer.from("File C:\\fixture\\transport.ps1 cannot be loaded because running scr"));
+	child.emit("exit", 1, null);
+	const closing = host.close();
+	await assert.rejects(starting, { message: "Windows transport host exited" });
+	assert.deepEqual(codes, []);
+	child.stderr.emit("data", Buffer.from("ipts is disabled on this system. For more information, see about_Execution_Policies.\r"));
+	assert.deepEqual(codes, []);
+	child.stderr.emit("data", Buffer.from("\n    + FullyQualifiedErrorId : UnauthorizedAccess\r\n"));
+	child.emit("close", 1, null);
+	await closing;
+	assert.deepEqual(codes, ["diagnostic-powershell-scripts-disabled"]);
+	assert.equal(host.bootstrapDiagnostic, "diagnostic-powershell-scripts-disabled");
+	assert.equal(host.lastStartupMarker, null);
+	assert.deepEqual(launches, [[FIXED_WINDOWS_POWERSHELL, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "C:\\fixture\\transport.ps1"], { shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }]]);
+	assert.deepEqual(child.lines, ['{"requestId":"start-1","operation":"start"}\n']);
+	assert.equal(child.stdin.endCalls, 1);
+	assert.equal(child.killCalls, 0);
+	assert.equal(child.stderr.listenerCount("data"), 0);
+});
+
+test("Windows host ignores generic PowerShell access errors and disabled-script text after script entry", async () => {
+	const child = new FakeTransportChild();
+	const codes: string[] = [];
+	const host = new WindowsSessionTransportHost({ spawnProcess: () => child as never, onBootstrapDiagnostic: (code) => { codes.push(code); return undefined; } });
+	const starting = host.start();
+	child.stderr.emit("data", Buffer.from("Access to the path is denied.\r\n    + FullyQualifiedErrorId : UnauthorizedAccess\r\n"));
+	assert.deepEqual(codes, []);
+	child.stdout.emit("data", Buffer.from('{"event":"startup-marker","marker":"script-entered"}\n'));
+	child.stderr.emit("data", Buffer.from("File C:\\fixture\\transport.ps1 cannot be loaded because running scripts is disabled on this system.\r\n"));
+	child.stdout.emit("data", Buffer.from('{"requestId":"start-1","ok":true,"result":{"state":"partial"}}\n'));
+	await starting;
+	child.emit("exit", 1, null);
+	child.emit("close", 1, null);
+	assert.equal(host.lastStartupMarker, "script-entered");
+	assert.deepEqual(codes, []);
+	assert.equal(host.bootstrapDiagnostic, null);
+});
+
+const spanishPolicyRefusal = "No se puede cargar el archivo C:\\fixture\\transport.ps1 porque la ejecución de scripts está deshabilitada en este sistema. Para obtener más información, consulta el tema about_Execution_Policies en https:/go.microsoft.com/fwlink/?LinkID=135170.";
+
+test("Windows host classifies a localized scripts-disabled refusal through the help-topic token before script entry", async () => {
+	const child = new FakeTransportChild();
+	const codes: string[] = [];
+	const host = new WindowsSessionTransportHost({ spawnProcess: () => child as never, onBootstrapDiagnostic: (code) => { codes.push(code); return undefined; } });
+	const starting = host.start();
+	child.stderr.emit("data", Buffer.from(`${spanishPolicyRefusal}\r\n`));
+	assert.deepEqual(codes, ["diagnostic-powershell-scripts-disabled"]);
+	assert.equal(host.bootstrapDiagnostic, "diagnostic-powershell-scripts-disabled");
+	child.emit("exit", 1, null);
+	child.emit("close", 1, null);
+	await assert.rejects(starting, { message: "Windows transport host exited" });
+});
+
+test("Windows host ignores the localized refusal after script entry and access errors without the help-topic token", async () => {
+	const child = new FakeTransportChild();
+	const codes: string[] = [];
+	const host = new WindowsSessionTransportHost({ spawnProcess: () => child as never, onBootstrapDiagnostic: (code) => { codes.push(code); return undefined; } });
+	const starting = host.start();
+	child.stderr.emit("data", Buffer.from("    + FullyQualifiedErrorId : UnauthorizedAccess\r\n"));
+	assert.deepEqual(codes, []);
+	child.stdout.emit("data", Buffer.from('{"event":"startup-marker","marker":"script-entered"}\n'));
+	child.stderr.emit("data", Buffer.from(`${spanishPolicyRefusal}\r\n`));
+	child.stdout.emit("data", Buffer.from('{"requestId":"start-1","ok":true,"result":{"state":"partial"}}\n'));
+	await starting;
+	child.emit("exit", 1, null);
+	child.emit("close", 1, null);
+	assert.deepEqual(codes, []);
+	assert.equal(host.bootstrapDiagnostic, null);
+});
+
 const startBootstrapHost = async (child: FakeTransportChild = new FakeTransportChild()) => {
 	const codes: string[] = [];
 	const host = new WindowsSessionTransportHost({ spawnProcess: () => child as never, onBootstrapDiagnostic: (code) => { codes.push(code); return undefined; } });
@@ -876,5 +973,15 @@ test("Windows bootstrap stderr listeners do not accumulate across repeated host 
 		assert.equal(child.stderr.listenerCount("data"), 0);
 		assert.equal(child.stderr.listenerCount("error"), 0);
 		assert.equal(child.stdout.listenerCount("data"), 0);
+	}
+});
+
+test("the Windows client reads a busy ack as a paused sender and any other refusal as a rejection", async () => {
+	for (const [error, code] of [["busy", "remote_paused"], ["rejected", "remote_rejected"], ["timeout", "remote_rejected"]] as const) {
+		const socket = new Socket();
+		(socket as unknown as { write: () => boolean }).write = () => { setImmediate(() => { socket.emit("data", encodeAckFrame({ version: 1, kind: "ack", id: "ack-1", accepted: false, error })); socket.emit("end"); }); return true; };
+		const registry = { resolve: async () => ({ version: 1, sessionId: "recipient", endpoint: "fake", createdAt: 1 }) };
+		const client = new WindowsActiveSessionClient(registry as never, "sender", { connect: () => { setImmediate(() => socket.emit("connect")); return socket; } });
+		await assert.rejects(client.sendNotification("recipient", "hello", { id: "ack-1" }), (failure: unknown) => failure instanceof ActiveSessionClientError && failure.code === code, error);
 	}
 });

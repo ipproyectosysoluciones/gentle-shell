@@ -6,6 +6,7 @@ import {
  mkdirSync,
  mkdtempSync,
  readFileSync,
+ realpathSync,
  renameSync,
  rmSync,
  writeFileSync,
@@ -33,13 +34,17 @@ import gentleAgents from "../extensions/gentle-agents.ts";
 import { resolveSessionWorktree } from "../lib/session-worktree-registry.ts";
 import { fakeChild } from "./agents-fake-child.ts";
 import { PROFILE_TIER_EVENT } from "../lib/openai-fast-tier.ts";
-import { readSessionProfileBinding } from "../lib/session-profile-binding.ts";
+import { readSessionProfileBinding, resetSessionProfileBindingsForTesting } from "../lib/session-profile-binding.ts";
 import { discoverDesktopProfilesService } from "../lib/desktop-rpc-profiles.ts";
 import { SESSION_PROFILE_CUSTOM_TYPE } from "../lib/session-profile-persistence.ts";
 import { localProfilePinPath, repoProfileDeclarationPath, setProfilePinWorktreeResolverForTesting, writeProfilePinSync } from "../lib/agent-profile-pin.ts";
-import { readFrozenDefaultOrchestrator, readFrozenInheritedProfile, resolveSessionProfile, sessionProfileRoutingAt } from "../lib/session-profile-freeze.ts";
+import { readFrozenDefaultOrchestrator, readFrozenInheritedProfile, resetFrozenInheritedProfilesForTesting, resolveSessionProfile, sessionProfileRoutingAt } from "../lib/session-profile-freeze.ts";
 import type { AgentRoutingEntry } from "../lib/model-routing-authority.ts";
 import { replay, type Transcript } from "./fixtures/session-profile-v1/replay.ts";
+
+// The custom payload of one session-profile entry, as a public record holds it.
+const data = (entry: unknown) => (entry as { data?: unknown } | undefined)?.data;
+type ProfilesPanel = { handleInput(data: string): void; render(width: number): string[] };
 
 // Actual SDK factory loader, AgentSession and replacement runtime. Only resource,
 // auth and UI boundaries are fixture-owned. No prompts, provider streams or Git.
@@ -53,6 +58,7 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
  agents?: boolean;
  routing?: Record<string, AgentRoutingEntry>;
  headless?: boolean;
+ name?: string;
 }) {
  const root = mkdtempSync(join(tmpdir(), "u3-public-"));
  const config = join(root, "config"),
@@ -149,6 +155,7 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
   if (startup?.headless) console.error = boundConsoleError;
  });
  let selection: keyof typeof profiles | undefined;
+ let driveProfiles: ((panel: ProfilesPanel) => void) | undefined;
  let currentApi: ExtensionAPI | undefined;
  let cancel = false;
  const ui = {
@@ -173,7 +180,11 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
       resolve as never,
      ),
     ).then((panel) => {
-     if (selection === undefined) panel.handleInput?.("\x1b");
+     if (driveProfiles) {
+      assert.ok(panel.handleInput);
+      driveProfiles({ handleInput: panel.handleInput.bind(panel), render: (width) => [...panel.render(width)] });
+     }
+     else if (selection === undefined) panel.handleInput?.("\x1b");
      else {
       // Profiles are tabs in store order: left/right move one tab (a move may
       // reopen the screen), and u uses the shown profile in this session.
@@ -201,6 +212,9 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
    reason: "startup" | "new" | "resume" | "fork";
    previousSessionFile?: string;
   },
+  // A resumed process passes no model (`null`), so Pi restores the session's
+  // own model from its model_change entries; a new session starts on the fixture model.
+  startModel: typeof baseModel | null = baseModel,
  ) => {
   let extensionRuntime = createExtensionRuntime();
   let loaded: Awaited<ReturnType<typeof loadExtensionFromFactory>>[] = [];
@@ -297,7 +311,7 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
    cwd: manager.getCwd(),
    agentDir,
    modelRuntime,
-   model: baseModel,
+   model: startModel ?? undefined,
    thinkingLevel: "off",
    tools: [],
    resourceLoader: loader,
@@ -314,6 +328,7 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
  const manager = memory
   ? SessionManager.inMemory(root)
   : SessionManager.create(root, join(root, "sessions"));
+ if (startup?.name) manager.appendSessionInfo(startup.name);
  if (flushed)
   manager.appendMessage({ role: "user", content: "fixture", timestamp: 1 });
  const first = await make(manager, {
@@ -389,6 +404,13 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
    t.after(() => next.session.dispose());
    return next.session;
   },
+  /** Open an existing session file, as a later process does. */
+  async openAt(file: string) {
+   const next = await make(SessionManager.open(file), { type: "session_start", reason: "startup" }, null);
+   await bind(next.session);
+   t.after(() => next.session.dispose());
+   return next.session;
+  },
   notices,
   headlessNotes,
   events,
@@ -397,6 +419,15 @@ async function fixture(t: test.TestContext, memory = false, flushed = true, acti
   profiles,
   saveProfiles,
   enter,
+  async editProfiles(drive: NonNullable<typeof driveProfiles>) {
+   driveProfiles = drive;
+   try {
+    const runner = runtime.session.extensionRunner;
+    await runner.getCommand("gentle:profiles")!.handler("", runner.createCommandContext());
+   } finally {
+    driveProfiles = undefined;
+   }
+  },
   clear,
   binding,
   family,
@@ -472,6 +503,20 @@ test("U3 Enter composes append, exact publication and existing live controls wit
  await f.enter("empty");
  assert.deepEqual(f.binding()?.modelProfiles, {});
  assert.equal(f.authCalls(), 1, "empty profile does not switch model");
+});
+
+test("Use in this session says when the profile sets no agent models (#2304)", async (t) => {
+ const f = await fixture(t);
+ const note = /This profile sets no agent models: each agent uses the model in its own definition, or else the default model\./;
+ for (const name of ["empty", "live"] as const) {
+  await f.enter(name);
+  assert.equal(f.binding()?.name, name);
+  assert.equal(f.notices.at(-1)?.severity, "info");
+  assert.match(f.notices.at(-1)?.text ?? "", note);
+ }
+ await f.enter("team");
+ assert.equal(f.binding()?.name, "team");
+ assert.doesNotMatch(f.notices.at(-1)?.text ?? "", note);
 });
 
 for (const failure of ["before-append", "EISDIR"] as const)
@@ -609,6 +654,214 @@ test("U3 actual new/resume/tree/reload revoke stale public contexts without rest
  assert.ok(f.events.includes("start:resume"));
 });
 
+test("profile drafts survive editor close and extension reload, but a resume starts clean", async (t) => {
+ const f = await fixture(t, false, true, "live");
+ const file = f.manager.getSessionFile()!;
+ const before = [readFileSync(file, "utf8"), ...f.protectedBytes()];
+ const frames: string[] = [];
+ await f.editProfiles((panel) => {
+  panel.handleInput("e");
+  panel.handleInput("\x1b[C");
+  panel.handleInput("\r");
+  panel.handleInput("w");
+  panel.handleInput("c");
+  frames.push(panel.render(120).join("\n"));
+  panel.handleInput("\x03");
+ });
+ assert.match(frames[0]!, /● 3 unsaved/);
+ await f.runtime.session.reload();
+ const readFrame = async () => f.editProfiles((panel) => {
+  frames.push(panel.render(120).join("\n"));
+  panel.handleInput("\x1b");
+ });
+ await readFrame();
+ assert.match(frames[1]!, /● 3 unsaved/);
+ assert.deepEqual([readFileSync(file, "utf8"), ...f.protectedBytes()], before);
+ await f.runtime.newSession();
+ await readFrame();
+ assert.doesNotMatch(frames[2]!, /unsaved/);
+ await f.runtime.switchSession(file);
+ await readFrame();
+ assert.doesNotMatch(frames[3]!, /unsaved/);
+ assert.deepEqual([readFileSync(file, "utf8"), ...f.protectedBytes()], before);
+});
+
+test("a resumed profile editor shows and saves the recorded copy, not a later draft (#3845)", async (t) => {
+ const f = await fixture(t, false, true, "live");
+ const file = f.manager.getSessionFile()!;
+ const sharedBefore = f.protectedBytes();
+ const editEffort = (panel: ProfilesPanel) => {
+  for (const key of ["e", "\x1b[D", "\r"]) panel.handleInput(key);
+ };
+ const frames: string[] = [];
+ const drive = async (key: string, edit = false) => {
+  let acted = false;
+  await f.editProfiles((panel) => {
+   if (edit && !acted) editEffort(panel);
+   frames.push(panel.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, ""));
+   panel.handleInput(acted ? "\x1b" : key);
+   acted = true;
+  });
+ };
+ const entriesBefore = f.family().length;
+ await drive("u", true);
+ const copy = { orchestrator: { model: "openai/gpt-5.2", thinking: "medium" } };
+ assert.equal(f.family().length, entriesBefore + 1);
+ const { sourceDigest, ...selection } = data(f.family().at(-1)) as Record<string, unknown>;
+ assert.match(String(sourceDigest), /^[0-9a-f]{64}$/);
+ assert.deepEqual(selection, { kind: "bind", origin: "user", name: "live", modelProfiles: copy, snapshot: true });
+ assert.deepEqual(f.protectedBytes(), sharedBefore, "Use does not publish the copy");
+ const recorded = readFileSync(file, "utf8");
+ const medium = /Orchestrator\s+openai\/gpt-5\.2\s+medium/;
+ assert.match(frames.at(-1)!, medium);
+ await drive("\x1b", true);
+ await drive("\x1b");
+ assert.match(frames.at(-1)!, /Orchestrator\s+openai\/gpt-5\.2\s+low/, "the process draft takes precedence");
+ assert.deepEqual([readFileSync(file, "utf8"), ...f.protectedBytes()], [recorded, ...sharedBefore]);
+
+ await f.runtime.newSession();
+ resetSessionProfileBindingsForTesting();
+ await f.runtime.switchSession(file);
+ await drive("\x1b");
+ const resumed = frames.at(-1)!;
+ assert.match(resumed, /live ◉/);
+ assert.match(resumed, medium, "resume uses the disk record rather than the saved high or drafted low effort");
+ assert.match(resumed, /Used in this session as an edited snapshot \(not saved\)\./);
+ assert.deepEqual([readFileSync(file, "utf8"), ...f.protectedBytes()], [recorded, ...sharedBefore]);
+
+ await drive("s");
+ const [saved, ...otherShared] = f.protectedBytes();
+ assert.deepEqual(JSON.parse(saved as string).profiles.live, copy);
+ // "live" is the default, so Save refreshes global routing after the fixture's Yes (#3851):
+ // models.json and settings.json appear; no subagent routes are materialized.
+ assert.deepEqual(sharedBefore.slice(1), [false, false, false]);
+ assert.deepEqual(otherShared, [true, true, false]);
+ assert.equal(readFileSync(file, "utf8"), recorded, "Save publishes without rewriting the binding");
+ const plain = frames.at(-1)!;
+ assert.match(plain, medium);
+ assert.match(plain, /Used in this session\./);
+ assert.doesNotMatch(plain, /edited snapshot|unsaved/);
+});
+
+test("r shows saved routing without changing a snapshot binding until Use (#3845)", async (t) => {
+ const f = await fixture(t, false, true, "live");
+ const file = f.manager.getSessionFile()!;
+ let edited = false;
+ await f.editProfiles((panel) => {
+  if (edited) return panel.handleInput("\x1b");
+  edited = true;
+  for (const key of ["e", "\x1b[D", "\r", "u"]) panel.handleInput(key);
+ });
+ const snapshot = f.binding();
+ assert.equal(snapshot?.snapshot, true);
+ assert.equal(f.runtime.session.thinkingLevel, "medium");
+ const before = [readFileSync(file, "utf8"), ...f.protectedBytes()];
+ const entries = f.family().length;
+ const authCalls = f.authCalls();
+ let initial = "", reverted = "", applied = false;
+ let afterRevert: unknown;
+ await f.editProfiles((panel) => {
+  if (applied) return panel.handleInput("\x1b");
+  const frame = () => panel.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+  initial = frame();
+  panel.handleInput("r");
+  reverted = frame();
+  afterRevert = {
+   bytes: [readFileSync(file, "utf8"), ...f.protectedBytes()],
+   binding: f.binding(), entries: f.family().length, authCalls: f.authCalls(),
+   thinking: f.runtime.session.thinkingLevel,
+  };
+  applied = true;
+  panel.handleInput("u");
+ });
+ assert.match(initial, /Orchestrator\s+openai\/gpt-5\.2\s+medium/);
+ assert.match(reverted, /Orchestrator\s+openai\/gpt-5\.2\s+high/);
+ assert.match(initial, /r revert/);
+ assert.match(reverted, /Used in this session as an edited snapshot \(not saved\)\./);
+ assert.doesNotMatch(reverted, /● \d+ unsaved|r revert/);
+ assert.deepEqual(afterRevert, { bytes: before, binding: snapshot, entries, authCalls, thinking: "medium" });
+ assert.equal(f.family().length, entries + 1);
+ assert.deepEqual(data(f.family().at(-1)), { kind: "bind", origin: "user", name: "live", modelProfiles: f.profiles.live });
+ assert.equal(f.binding()?.snapshot, undefined);
+ assert.equal(f.runtime.session.thinkingLevel, "high");
+ assert.deepEqual(f.protectedBytes(), before.slice(1));
+});
+
+test("r reads the saved profile changed while the SDK editor is open (#3845)", async (t) => {
+ const f = await fixture(t, false, true, "live");
+ const file = f.manager.getSessionFile()!;
+ const sessionBefore = readFileSync(file, "utf8");
+ const binding = f.binding();
+ const authCalls = f.authCalls();
+ let edited = "", reverted = "", applied = false;
+ let sharedAfterExternalSave: ReturnType<typeof f.protectedBytes>;
+ let afterRevert: unknown;
+ await f.editProfiles((panel) => {
+  if (applied) return panel.handleInput("\x1b");
+  const frame = () => panel.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+  for (const key of ["e", "\x1b[D", "\r"]) panel.handleInput(key);
+  edited = frame();
+  f.profiles.live.orchestrator = { model: "openai/gpt-5.2", thinking: "low" };
+  f.saveProfiles();
+  sharedAfterExternalSave = f.protectedBytes();
+  panel.handleInput("r");
+  reverted = frame();
+  afterRevert = { binding: f.binding(), authCalls: f.authCalls(), session: readFileSync(file, "utf8"), shared: f.protectedBytes() };
+  applied = true;
+  panel.handleInput("u");
+ });
+ assert.match(edited, /Orchestrator\s+openai\/gpt-5\.2\s+medium/);
+ assert.match(edited, /r revert/);
+ assert.match(reverted, /Orchestrator\s+openai\/gpt-5\.2\s+low/);
+ assert.doesNotMatch(reverted, /unsaved|r revert/);
+ assert.deepEqual(afterRevert, { binding, authCalls, session: sessionBefore, shared: sharedAfterExternalSave });
+ assert.equal(f.runtime.session.thinkingLevel, "low");
+ assert.deepEqual(data(f.family().at(-1)), { kind: "bind", origin: "user", name: "live", modelProfiles: f.profiles.live });
+ assert.equal(f.binding()?.snapshot, undefined);
+ assert.deepEqual(f.protectedBytes(), sharedAfterExternalSave);
+});
+
+const droppedProfileNotice = /applied only to the previous session/;
+
+test("#3639 /new says the session profile stayed with the previous session", async (t) => {
+ const f = await fixture(t, false, false, "live", { env: {} });
+ await f.enter("team");
+ const before = f.notices.length;
+ await f.runtime.newSession();
+ assert.deepEqual([f.binding()?.name, f.binding()?.origin], ["live", "global"], "/new still starts from the shared profile, not the previous session's choice");
+ assert.deepEqual(
+  f.notices.slice(before).filter((n) => droppedProfileNotice.test(n.text)),
+  [{
+   text: 'Session profile "team" applied only to the previous session; this new session uses "live". To use "team" here, open /gentle:profiles and choose Use in this session.',
+   severity: "info",
+  }],
+ );
+});
+
+test("#3639 reload, /new without a choice, and a choice equal to the new start add no dropped-profile notice", async (t) => {
+ const f = await fixture(t, false, true, "live", { env: {} });
+ await f.enter("team");
+ await f.runtime.session.reload();
+ assert.equal(f.binding()?.name, "team", "reload keeps the session profile");
+ await f.runtime.newSession();
+ await f.runtime.newSession();
+ await f.enter("live");
+ await f.runtime.newSession();
+ assert.equal(f.notices.filter((n) => droppedProfileNotice.test(n.text)).length, 1, "only the /new that left team behind");
+});
+
+test("#3639 in follow mode /new compares the dropped profile with the current defaults", async (t) => {
+ const f = await fixture(t, false, true, "live", { env: { GENTLE_PI_PROFILE_FOLLOW: "1" } });
+ await f.enter("live");
+ await f.runtime.newSession();
+ assert.equal(f.notices.some((n) => droppedProfileNotice.test(n.text)), false, "the new session follows live, the profile it left");
+ await f.enter("team");
+ await f.runtime.newSession();
+ assert.deepEqual(f.notices.filter((n) => droppedProfileNotice.test(n.text)).map((n) => n.text), [
+  'Session profile "team" applied only to the previous session; this new session uses "live". To use "team" here, open /gentle:profiles and choose Use in this session.',
+ ]);
+});
+
 for (const transition of ["fork", "tree", "reload", "new"] as const)
  test(`U3 pending Enter serializes before ${transition} on actual public SDK`, async (t) => {
   const f = await fixture(t);
@@ -684,7 +937,8 @@ for (const fastOrder of ["ai-first", "fast-first"] as const) {
   const payload = { input: "fixture", service_tier: "flex" };
   assert.deepEqual(await f.runtime.session.extensionRunner.emitBeforeProviderRequest(payload), { ...payload, service_tier: "priority" });
   assert.deepEqual(payload, { input: "fixture", service_tier: "flex" });
-  assert.equal(f.family().length, 0, "notification does not publish a profile record");
+  assert.equal(f.family().length, 1, "startup records the profile it started with, never a selection");
+  assert.deepEqual(data(f.family()[0]), { kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live });
   f.settingsUnchanged();
  });
 
@@ -718,14 +972,36 @@ for (const layer of ["local", "repo", "global"] as const)
   assert.equal(f.runtime.session.thinkingLevel, "high");
   assert.equal(f.authCalls(), 1);
   assert.deepEqual(readFrozenDefaultOrchestrator(f.manager.getSessionId()), f.profiles.live.orchestrator);
-  assert.equal(f.family().length, 0, "startup does not publish an explicit selection");
-  assert.equal(f.binding(), undefined);
+  // A3 S1: the own start records the startup bind it froze, full definition and
+  // orchestrator included, through the ordinary append controller.
+  assert.equal(f.family().length, 1, "the own start appends exactly one record");
+  assert.deepEqual(data(f.family()[0]), { kind: "bind", origin: layer, name: "live", modelProfiles: f.profiles.live });
+  assert.equal(f.binding()?.origin, layer, "the record publishes the startup origin, not an explicit choice");
   assert.ok(f.notices.some((n) => n.text.includes('profile "live"') && n.text.includes("This session now runs on openai/gpt-5.2 · high.")));
   f.settingsUnchanged();
   const before = f.protectedBytes();
   await f.runtime.session.reload();
   assert.equal(f.authCalls(), 1, "reload must not reapply the startup orchestrator");
+  assert.equal(f.family().length, 1, "A3 S2: a reload is not the session's own start");
   assert.deepEqual(f.protectedBytes(), before);
+ });
+
+for (const layer of ["local", "repo", "global"] as const)
+ test(`#4035 --model wins over the ${layer} profile's orchestrator at own start; roles keep the profile`, async (t) => {
+  const argv = process.argv;
+  t.after(() => { process.argv = argv; });
+  process.argv = [...argv.slice(0, 2), "--model", "openai/gpt-4o"];
+  const f = await fixture(t, false, false, layer === "global" ? "live" : "team", {
+   env: {}, routing: { worker: { model: "openai/gpt-5.2", thinking: "low" } }, ...(layer === "global" ? {} : { layer }),
+  });
+  assert.equal(f.runtime.session.model?.id, "gpt-4o");
+  assert.equal(f.runtime.session.thinkingLevel, "off");
+  assert.equal(f.authCalls(), 0);
+  // The startup state is still the full profile, so launches route by it.
+  assert.deepEqual(readFrozenInheritedProfile(f.manager.getSessionId())?.profile?.modelProfiles, { worker: { model: "openai/gpt-5.2", thinking: "low" } });
+  assert.deepEqual(data(f.family()[0]), { kind: "bind", origin: layer, name: "live", modelProfiles: f.profiles.live });
+  assert.ok(f.notices.some((n) => n.text === 'el Gentleman started with profile "live".\n--model was given, so this session keeps that model instead of the profile\'s orchestrator.'), JSON.stringify(f.notices));
+  f.settingsUnchanged();
  });
 
 for (const active of [undefined, "team"] as const)
@@ -734,7 +1010,11 @@ for (const active of [undefined, "team"] as const)
   assert.equal(f.runtime.session.model?.id, "gpt-4o");
   assert.equal(f.runtime.session.thinkingLevel, "off");
   assert.equal(f.authCalls(), 0);
-  assert.equal(f.family().length, 0);
+  // A3 S1: no profile in any layer still records the startup state.
+  assert.equal(f.family().length, 1);
+  assert.deepEqual(data(f.family()[0]), active === undefined
+   ? { kind: "clear", startup: "none" }
+   : { kind: "bind", origin: "global", name: active, modelProfiles: f.profiles[active] });
   if (active) assert.ok(f.notices.some((n) => n.text.includes('profile "team" has no orchestrator model; this session keeps its current model.')));
   else assert.equal(f.notices.some((n) => /orchestrator|current model|now runs/.test(n.text)), false);
   f.settingsUnchanged();
@@ -749,8 +1029,10 @@ for (const failure of ["model", "credentials"] as const)
   assert.equal(f.runtime.session.model?.id, "gpt-4o");
   assert.equal(f.runtime.session.thinkingLevel, "off");
   assert.equal(f.authCalls(), 0);
-  assert.equal(f.family().length, 0);
-  assert.equal(f.binding(), undefined);
+  // The record describes the frozen startup state, whatever the switch did.
+  assert.equal(f.family().length, 1);
+  assert.deepEqual(data(f.family()[0]), { kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live });
+  assert.equal(f.binding()?.origin, "global");
   const text = failure === "model"
    ? "openai/not-in-catalog is not in the model catalog; this session keeps its current model."
    : "no authentication is configured for openai; this session keeps its current model.";
@@ -766,7 +1048,7 @@ test(`A3 headless own start reports the switch outcome on stderr`, async (t) => 
  });
  assert.equal(f.runtime.session.model?.id, "gpt-4o");
  assert.equal(f.authCalls(), 0);
- assert.equal(f.family().length, 0);
+ assert.deepEqual(data(f.family()[0]), { kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live });
  assert.ok(
   f.headlessNotes.some((line) =>
    line.includes('profile "live"') &&
@@ -784,6 +1066,7 @@ for (const env of [{ GENTLE_PI_PROFILE_FOLLOW: "1" }, { GENTLE_PI_AGENTS_CHILD: 
   assert.equal(f.runtime.session.thinkingLevel, "off");
   assert.equal(f.authCalls(), 0);
   assert.equal(readFrozenInheritedProfile(f.manager.getSessionId()), undefined);
+  assert.equal(f.family().length, 0, "A3 S2/S4: follow sessions and children never record a startup state");
   assert.equal(f.notices.some((n) => /orchestrator|current model|now runs/.test(n.text)), false);
   f.settingsUnchanged();
  });
@@ -793,13 +1076,64 @@ for (const reason of ["new", "resume", "fork"] as const)
   const f = await fixture(t, false, false, "live", { env: {}, reason });
   assert.equal(f.runtime.session.model?.id, reason === "new" ? "gpt-5.2" : "gpt-4o");
   assert.equal(f.authCalls(), reason === "new" ? 1 : 0);
+  assert.equal(f.family().length, reason === "new" ? 1 : 0, "A3 S2: only an own start records it");
   f.settingsUnchanged();
  });
 
+test("#3417 a fresh named session applies and announces its worktree profile", async (t) => {
+ const f = await fixture(t, false, false, "team", { env: {}, layer: "repo", name: "test" });
+ assert.deepEqual({
+  model: f.runtime.session.model?.id,
+  thinking: f.runtime.session.thinkingLevel,
+  announced: f.notices.some((n) => n.text.includes('profile "live"') && n.text.includes("This session now runs on openai/gpt-5.2 · high.")),
+ }, { model: "gpt-5.2", thinking: "high", announced: true });
+});
+
 test("A3 an existing conversation does not switch at process startup", async (t) => {
- const f = await fixture(t, false, true, "live", { env: {} });
+ const f = await fixture(t, false, true, "live", { env: {}, name: "test" });
  assert.equal(f.runtime.session.model?.id, "gpt-4o");
  assert.equal(f.authCalls(), 0);
+ assert.equal(f.family().length, 0, "A3 S3: a session from before A2 writes nothing");
+ f.settingsUnchanged();
+});
+
+// A3 S2/S3: a later process opening the recorded session is a resume, not a start.
+test("A3 opening the recorded session writes no second record and never re-switches", async (t) => {
+ const f = await fixture(t, false, false, "live", { env: {} });
+ const recorded = { kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live };
+ assert.deepEqual(data(f.family().at(-1)), recorded);
+ f.manager.appendMessage({ role: "user", content: "first", timestamp: 2 });
+ const file = f.manager.getSessionFile()!;
+ assert.ok(readFileSync(file, "utf8").includes(SESSION_PROFILE_CUSTOM_TYPE), "the record reached the session file");
+ const auth = f.authCalls();
+ const resumed = await f.openAt(file);
+ const family = resumed.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === SESSION_PROFILE_CUSTOM_TYPE);
+ assert.equal(family.length, 1, "the resumed session keeps the one record it started with");
+ assert.deepEqual(data(family[0]), recorded);
+ assert.equal(f.authCalls(), auth, "S6: a resume never applies the orchestrator again");
+ assert.equal(readSessionProfileBinding(resumed.sessionManager.getSessionId())?.origin, "global", "the record still resolves the profile");
+ f.settingsUnchanged();
+});
+
+// A3 S5/S6: the record is what a resumed process reads for the Fast tier, while
+// the live model is never switched again (Pi restores it from model_change).
+test("A3 a resumed session keeps the record's Fast tier without switching the model again", async (t) => {
+ const f = await fixture(t, false, false, "live", { env: {}, orchestrator: { model: "openai/gpt-6.1-sol", thinking: "high", tier: "fast" }, fastOrder: "fast-first" });
+ assert.deepEqual(await f.runtime.session.extensionRunner.emitBeforeProviderRequest({}), { service_tier: "priority" });
+ f.manager.appendMessage({ role: "user", content: "first", timestamp: 2 });
+ const file = f.manager.getSessionFile()!;
+ const auth = f.authCalls();
+ // The shared default now says Standard: only the record can still say Fast.
+ Object.assign(f.profiles.live, { orchestrator: { model: "openai/gpt-6.1-sol", thinking: "high", tier: "standard" } });
+ f.saveProfiles();
+ // A later process holds nothing from the first one.
+ resetSessionProfileBindingsForTesting();
+ resetFrozenInheritedProfilesForTesting();
+ const resumed = await f.openAt(file);
+ assert.equal(f.authCalls(), auth, "S6: a resume never applies the orchestrator again");
+ assert.equal(resumed.model?.id, "gpt-6.1-sol", "Pi restores the session's own model");
+ assert.equal(f.tierEvents.length, 1, "a resume sends no second tier notification");
+ assert.deepEqual(await resumed.extensionRunner.emitBeforeProviderRequest({ input: "fixture" }), { input: "fixture", service_tier: "priority" }, "S5: the record still feeds the Fast tier");
  f.settingsUnchanged();
 });
 
@@ -834,7 +1168,8 @@ for (const active of ["live", undefined] as const)
   assert.ok(frozen, "own start froze the session's inherited routing");
   assert.equal(frozen.profile?.name, active);
   f.settingsUnchanged();
-  const foreign = join(f.root, "foreign");
+  // repository_root must be canonical; macOS tmpdir() is a symlink (/var -> /private/var).
+  const foreign = join(realpathSync(f.root), "foreign");
   execFileSync("git", ["init", "--quiet", `--template=${join(f.root, "git-template")}`, foreign]);
   const foreignIdentity = resolveSessionWorktree(foreign, f.root)!;
   assert.ok(foreignIdentity);
@@ -872,7 +1207,6 @@ for (const active of ["live", undefined] as const)
  });
 
 // gentle-shell#2742, section 3: a new session knows the startup state it froze.
-const data = (entry: unknown) => (entry as { data?: unknown } | undefined)?.data;
 for (const active of ["live", undefined] as const)
  test(`A2 clear in a new session goes back to the startup ${active ?? "no profile"} and v1 replays it the same`, async (t) => {
   const f = await fixture(t, false, false, active);
@@ -907,6 +1241,19 @@ test("A2 clear of an invalid newest entry in a new session writes the startup pr
  assert.deepEqual(data(f.family().at(-1)), { kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live });
  assert.match(f.notices.at(-1)?.text ?? "", /cleared the unreadable session profile record \(persisted in this session\)\. New launches go back to the profile this session started with, "live"/);
  assert.equal(f.binding()?.origin, "global");
+});
+
+// A3: once the own start records the startup state, clear reads it from the record.
+test("A2 clear after the own-start record returns to the recorded startup profile", async (t) => {
+ const f = await fixture(t, false, false, "live", { env: {} });
+ const recorded = { kind: "bind", origin: "global", name: "live", modelProfiles: f.profiles.live };
+ f.manager.appendMessage({ role: "user", content: "first", timestamp: 2 });
+ await f.enter("team");
+ assert.equal(f.family().length, 2, "the explicit choice follows the startup record");
+ assert.deepEqual((data(f.family().at(-1)) as { startup?: unknown }).startup, { origin: "global", name: "live", modelProfiles: f.profiles.live });
+ await f.clear();
+ assert.deepEqual(data(f.family().at(-1)), recorded, "clear goes back to the recorded startup state");
+ assert.match(f.notices.at(-1)?.text ?? "", /go back to the profile this session started with, "live"/);
 });
 
 // Desktop clear_profile_binding through the real owner (gentle-shell-gpui parity, T1, L32).

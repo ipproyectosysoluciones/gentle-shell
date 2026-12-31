@@ -3,12 +3,12 @@ import { execFile, spawn } from "node:child_process";
 import { chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, win32 } from "node:path";
-import { promisify } from "node:util";
 import { binaryDigest, gentleAiIsolationEnv, PackageLocalGentleAiBinaryMissingError, resolveGentleAiBinary } from "./gentle-ai-binary.mjs";
 import { GENTLE_PI_REVIEW_RELAY_CONTRACT, GENTLE_PI_REVIEW_RELAY_CONTRACT_ENV } from "./review-relay-contract.mjs";
 import { decodeAgentRiskEscalation, decodeReviewAssessmentV1,                                                   } from "./review-risk-assessment.mjs";
 import {
 	REVIEW_INTEGRATION_CONTRACT,
+	REVIEW_LENSES,
 	ReviewNativeContractTooOldError,
 	decodeReviewAcknowledgedV1,
 	decodeReviewCapabilitiesV2,
@@ -31,11 +31,10 @@ import {
 
 
 
+
 } from "./review-integration-v2.mjs";
 
 import { observeNativeStatus, measureStatusSync, measureStatusAsync } from "./status-timing-diagnostics.mjs";
-
-const execFileAsync = promisify(execFile);
 
 // Negotiated review/status responses can carry a complete authority inventory.
 // Keep the production default large enough for that payload while retaining a
@@ -494,6 +493,62 @@ function nativeEscalateArguments(request                         )              
 function tokenFlagValues(tokens                   , flag        )           {
 	return tokens.flatMap((token, index) => token === flag ? [tokens[index + 1] ?? ""] : token.startsWith(`${flag}=`) ? [token.slice(flag.length + 1)] : []);
 }
+
+// Consume the exact ordered reviewStartArguments vector. Never synthesize
+// executable tokens: the native call below replays only the issued argv.
+function validateSuccessorStart(request                    , status                , transition                               )       {
+	const mismatch = () => nativeError(NATIVE_REVIEW_ERROR_CODE.IDENTITY_MISMATCH, NATIVE_REVIEW_OPERATION.START, false, "native successor START binding mismatch", undefined, false);
+	const projection = status.projection;
+	if (!isCanonicalProcessString(request.predecessorLineageId) || !isCanonicalProcessString(request.lineageId)
+		|| request.lineageId === request.predecessorLineageId || transition.binding.lineageId !== request.lineageId
+		|| status.action !== "start" || status.applicability !== "unrelated" || status.authority !== undefined
+		|| request.targetIdentity !== status.targetIdentity || request.untrackedScope !== undefined
+		|| request.intendedUntrackedSelection !== undefined || projection.intendedUntracked.length !== 0) throw mismatch();
+
+	let index = 0;
+	const args = transition.arguments;
+	const take = (name        , expected         )         => {
+		const row = args[index++];
+		if (row?.name !== name || !isCanonicalProcessString(row.value) || row.token !== `--${name}=${row.value}`
+			|| (expected !== undefined && row.value !== expected)) throw mismatch();
+		return row.value;
+	};
+	if (normalizeNativeReviewCwd(take("cwd")) !== normalizeNativeReviewCwd(request.cwd)) throw mismatch();
+	take("contract", REVIEW_INTEGRATION_CONTRACT);
+	take("target", status.targetIdentity);
+	if (args[index]?.name === "target-evidence") {
+		if (projection.currentSnapshotIdentity !== status.targetIdentity) throw mismatch();
+		take("target-evidence", ["v1", projection.kind, projection.projection, projection.baseTree, projection.currentCandidateTree, projection.pathsDigest].join(":"));
+	}
+	take("projection", projection.projection);
+	if (projection.kind === "base-diff") {
+		if (request.baseRef === undefined || request.committedOnly !== true) throw mismatch();
+		take("base-ref", /^[0-9a-f]{40}$/i.test(request.baseRef) ? request.baseRef : projection.baseTree);
+		take("committed-only", "true");
+	} else if (projection.kind === "base-workspace-overlay") {
+		if (request.baseRef !== undefined) throw mismatch();
+		take("base-ref", projection.baseTree);
+		take("workspace-overlay", "true");
+	} else if (projection.kind !== "current-changes" || request.baseRef !== undefined) throw mismatch();
+	take("lineage", request.lineageId);
+	take("agent", "pi");
+	take("consent", "relay");
+	// The provider can carry the predecessor's frozen risk and lens options.
+	if (args[index]?.name === "escalate-item") {
+		const item = take("escalate-item");
+		const reason = take("escalate-reason");
+		if (String(Number(item)) !== item) throw mismatch();
+		try { decodeAgentRiskEscalation({ item: Number(item), reason }); } catch { throw mismatch(); }
+	}
+	if (args[index]?.name === "lenses") {
+		const lenses = take("lenses").split(",");
+		const canonical = REVIEW_LENSES.filter(lens => lenses.includes(lens));
+		if (canonical.join(",") !== lenses.join(",") || Buffer.byteLength(take("lenses-reason")) > 500) throw mismatch();
+	}
+	if (index !== args.length) throw mismatch();
+}
+
+
 
 
 
@@ -1092,6 +1147,35 @@ export const NATIVE_CLI_CONTRACTS = Object.freeze({
 	// both abandon authorization flags. The compact-v2 Shell adapter stays
 	// on the same support row. The refreshed 1.6.0 provider bundle is separate.
 	"5.0.0": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// The published darwin/arm64 v5.1.0 binary still advertises capabilities/v2.6
+	// at protocol 2.6 with compact-v2 only. Its additive optional features do
+	// not change the negotiated columns Shell consumes.
+	"5.1.0": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// The published darwin/arm64 v5.2.0 binary returns the v5.1.0 capabilities
+	// document (capabilities/v2.6, protocol 2.6, compact-v2 only) except for its
+	// package and build identity, so Shell keeps the same negotiated columns.
+	"5.2.0": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// The published darwin/arm64 v5.3.0 binary returns the v5.2.0 capabilities
+	// document (capabilities/v2.6, protocol 2.6, compact-v2 only) except for its
+	// package, build, and executable identity, so Shell keeps the same negotiated
+	// columns. Its published provider bundle was 1.7.0.
+	"5.3.0": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// The published darwin/arm64 v5.3.1 binary still reports capabilities/v2.6,
+	// protocol 2.6 and compact-v2 only. Its provider bundle was 1.7.0.
+	"5.3.1": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// The published darwin/arm64 v5.4.0 binary returns the v5.3.1 capabilities
+	// document (capabilities/v2.6, protocol 2.6, compact-v2 only) except for its
+	// package, build, and executable identity, so Shell keeps the same negotiated
+	// columns. Its published provider bundle was 1.8.0.
+	"5.4.0": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// The published darwin/arm64 v5.5.0 binary returns the v5.4.0 capabilities
+	// document (capabilities/v2.6, protocol 2.6, compact-v2 only) except for its
+	// package, build, and executable identity, so Shell keeps the same negotiated
+	// columns. Separately, the provider bundle moved from 1.8.0 to 1.9.0; only its
+	// Pi orchestration and routing texts changed.
+	"5.5.0": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
+	// v5.5.1 changes installer behavior, not the published v2.6 capabilities.
+	"5.5.1": Object.freeze({ start: true, finalize: true, validate: true, bindSdd: true, status: true, inventory: true, reclaim: true, recover: true, abandon: true, mode: true, riskEvidence: false, hint: false, delivery: true }),
 });
 
 
@@ -1205,6 +1289,14 @@ function windowsExecFile(request                 , killProcessTree              
 		// which would keep execFile from calling back, so cut the pipes too.
 		const killTree = () => {
 			if (child.pid === undefined) { child.kill(); return; }
+			// Once exit is observed, the OS may reuse the PID. Cut the pipes
+			// so execFile can call back without targeting another process.
+			if (child.exitCode !== null || child.signalCode !== null) {
+				pipesCut = true;
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+				return;
+			}
 			killProcessTree(child.pid);
 			fallback = setTimeout(() => {
 				if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -1224,14 +1316,25 @@ export function createNodeExecFileAdapter(options                               
 		const killProcessTree = options.killProcessTree ?? windowsProcessTreeKiller;
 		return (request) => windowsExecFile(request, killProcessTree);
 	}
-	return async (request) => {
-		try {
-			const output = await execFileAsync(request.file, [...request.arguments], { cwd: request.cwd, encoding: "utf8", shell: false, windowsHide: true, timeout: request.timeoutMs, maxBuffer: request.maxBufferBytes, signal: request.signal, env: gentleAiProcessEnvironment(process.env, request.boundSelection) });
-			return { stdout: output.stdout, stderr: output.stderr, exitCode: 0, signal: null, timedOut: false, outputLimitExceeded: false };
-		} catch (error) {
-			return execFileResultFromError(error, false);
+	return (request) => new Promise((resolve, reject) => {
+		let timer                                           ;
+		const { timeoutMs } = request;
+		const boundedStatus = timeoutMs !== undefined && timeoutMs > 0 && request.arguments[0] === "review" && request.arguments[1] === "status";
+		const child = execFile(request.file, [...request.arguments], { cwd: request.cwd, encoding: "utf8", shell: false, windowsHide: true, timeout: boundedStatus ? undefined : timeoutMs, maxBuffer: request.maxBufferBytes, signal: request.signal, env: gentleAiProcessEnvironment(process.env, request.boundSelection) }, (error, stdout, stderr) => {
+			if (timer !== undefined) clearTimeout(timer);
+			if (error === null) { resolve({ stdout, stderr, exitCode: 0, signal: null, timedOut: false, outputLimitExceeded: false }); return; }
+			try { resolve(execFileResultFromError(Object.assign(error, { stdout, stderr }), false)); } catch (failure) { reject(failure); }
+		});
+		if (boundedStatus) {
+			timer = setTimeout(() => {
+				// Neither a SIGTERM-resistant child nor inherited pipes may hold the deadline open.
+				resolve({ stdout: "", stderr: "", exitCode: 1, signal: child.signalCode, timedOut: true, outputLimitExceeded: false });
+				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+			}, timeoutMs);
 		}
-	};
+	});
 }
 
 function object(value         )                          {
@@ -2177,13 +2280,14 @@ export class NativeReviewCliV216                            {
 		// drift; Pi never rebuilds that vector from request fields.
 		const projection = request.projection ?? "workspace";
 		const selection = nativeUntrackedSelection(request);
+		const statusLineage = request.predecessorLineageId ?? request.lineageId;
 		const statusRequest                            = {
 			cwd: request.cwd,
 			...(request.requestContextPath === undefined ? {} : { requestContextPath: request.requestContextPath }),
 			...(request.escalate === undefined ? {} : { escalate: request.escalate }),
 			projection,
 			...(request.baseRef === undefined ? {} : { baseRef: request.baseRef, committedOnly: true }),
-			...(request.lineageId === undefined ? {} : { lineageId: request.lineageId }),
+			...(statusLineage === undefined ? {} : { lineageId: statusLineage }),
 			...selection,
 			...(request.intendedUntrackedSelection === undefined ? {} : { intendedUntrackedSelection: request.intendedUntrackedSelection }),
 			agent: "pi",
@@ -2205,6 +2309,7 @@ export class NativeReviewCliV216                            {
 			if (argument.token === undefined) throw nativeError(NATIVE_REVIEW_ERROR_CODE.SCHEMA_INCOMPATIBLE, NATIVE_REVIEW_OPERATION.START, false, "native START transition omitted an ordered argument token", undefined, false);
 			return argument.token;
 		});
+		if (request.predecessorLineageId !== undefined) validateSuccessorStart(request, status, transition);
 		const targetIdentity = status.targetIdentity;
 		if (request.requestContextPath !== undefined) {
 			const values = transitionTokens.flatMap((token, index) => token === "--request-context" ? [transitionTokens[index + 1]] : token.startsWith("--request-context=") ? [token.slice("--request-context=".length)] : []);
@@ -2233,6 +2338,12 @@ export class NativeReviewCliV216                            {
 				return decoded;
 			});
 			if (consent.targetIdentity !== targetIdentity || consent.projection !== projection) throw nativeError(NATIVE_REVIEW_ERROR_CODE.IDENTITY_MISMATCH, NATIVE_REVIEW_OPERATION.START, true, "native consent target binding mismatch");
+			if (request.predecessorLineageId !== undefined) {
+				for (const choice of consent.choices) {
+					const invocation = consentInvocationArguments({ cwd: request.cwd, consent, answer: choice.answer });
+					if (invocation.lineageId !== request.lineageId) throw new NativeReviewConsentBindingError("consent-invocation-lineage-changed", "Native successor consent invocation lineage binding changed");
+				}
+			}
 			if (request.requestContextPath !== undefined) {
 				for (const choice of consent.choices) consentInvocationArguments({ cwd: request.cwd, consent, answer: choice.answer, requestContextPath: request.requestContextPath });
 			}
@@ -2405,7 +2516,8 @@ export class NativeReviewCliV216                            {
 			const path = contextExecutable ?? measureStatusSync("resolution", () => this.executablePath(NATIVE_REVIEW_OPERATION.STATUS, false));
 			const execution = await this.invoke(NATIVE_REVIEW_OPERATION.STATUS, request.cwd, statusArguments, false, request.signal, path, [], true, boundSelectionLineage === undefined ? undefined : true);
 			measureStatusSync("decode", () => assertSupportedNextTransitionOperation(execution.body));
-			const status = decode(NATIVE_REVIEW_OPERATION.STATUS, false, () => decodeReviewStatusV3(execution.body, { boundSelectionLineage }));
+			// gentle-ai#5698: stamp the executable this STATUS ran on, so a relayed withdraw hint runs the same pinned binary rather than whatever `gentle-ai` PATH resolves.
+			const status                 = { ...decode(NATIVE_REVIEW_OPERATION.STATUS, false, () => decodeReviewStatusV3(execution.body, { boundSelectionLineage })), executable: path };
 			for (const input of status.nextTransition?.collect?.inputs ?? []) {
 				const tokens = input.submission?.argumentTokens;
 				if (boundSelectionLineage !== undefined && input.captureOperation === "external.select_intended_untracked" && tokens?.[3] === `--lineage=${boundSelectionLineage}`) this.boundSelectionOffers.set(Object.freeze(tokens), { cwd, baseRef });

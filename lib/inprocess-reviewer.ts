@@ -8,8 +8,9 @@
 // reviewer completion: it resolves
 // the caller's "provider/id" selection through pi's live model registry,
 // authenticates through the registry's own resolver, and completes exactly
-// one frozen prompt as a single user message — no systemPrompt, no tools, no
-// session, and none of pi's tool/skill/prompt extension hooks. Extension
+// one frozen prompt as a single user message under one fixed reviewer system
+// prompt (INPROCESS_REVIEWER_SYSTEM_PROMPT) — no tools, no session, and none
+// of pi's own system prompt or tool/skill/prompt extension hooks. Extension
 // *providers* are the opposite: they are explicitly in scope. Reading the
 // earlier "no extension hooks" wording as "no extension providers" is what
 // produced gentle-shell#1304, where every extension-registered model was
@@ -21,10 +22,14 @@
 // role vectors. This file stays a pure completion, never invoked from here.
 
 import { randomUUID } from "node:crypto";
+import { STATUS_CODES } from "node:http";
 import type { Api, AssistantMessage, Context, Model, ProviderEnv, ProviderHeaders, SimpleStreamOptions, TextContent, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { completeSimple } from "@earendil-works/pi-ai/compat";
 import { SAFE_MODEL_ID_PATTERN, type ServiceTier } from "./model-routing-authority.ts";
 import { applyOpenAITier, supportsOpenAIFast } from "./openai-fast-tier.ts";
+import { pickModel, sharedCooldown } from "./model-fallback-policy.ts";
+import type { FallbackChain } from "./model-fallback-store.ts";
+import { assistantErrorCategory, assistantFailure, TERMINAL_ERROR_CATEGORY, type TerminalErrorCategory, redactedLine } from "./agents-protocol.ts";
 import { readReviewerStream, type ReviewerStream, type ReviewerProgressObserver } from "./reviewer-stream.ts";
 
 // ---------------------------------------------------------------------------
@@ -89,6 +94,7 @@ export type InProcessReviewerEmptyOutputCause = (typeof INPROCESS_REVIEWER_EMPTY
 export interface InProcessReviewerRequest {
 	/** "provider/id" from models.json routing; already validated by SAFE_MODEL_ID_PATTERN upstream, re-validated here. */
 	readonly selection: string;
+	readonly fallbacks?: FallbackChain;
 	/** Routing thinking label: off | minimal | low | medium | high | xhigh | max. Omitted is treated as "off". */
 	readonly thinking?: string;
 	readonly tier?: ServiceTier;
@@ -110,6 +116,8 @@ export interface InProcessReviewerRequest {
 	readonly sessionId?: string;
 	/** e.g. "review-risk" — only used to name the routing config key in refusal messages. */
 	readonly routingKey: string;
+	/** Where the routing's effort is set (e.g. "frozen session profile"); only named in refusal remedies. */
+	readonly routingSource?: string;
 }
 
 export type InProcessReviewerOutcome =
@@ -141,6 +149,11 @@ export const INPROCESS_REVIEWER_OUTPUT_MAX_BYTES = 4 * 1024 * 1024;
 const THINKING_LABELS = new Set<ThinkingLevel>(["minimal", "low", "medium", "high", "xhigh", "max"]);
 const ERROR_EXCERPT_MAX_CHARS = 512;
 
+// gentle-shell#3522: with no system prompt, a bridge's agent preset
+// (pi-claude-bridge's default `claude_code`) made the tool-less validator
+// answer its "when you can run commands" recipe in prose instead of JSON.
+export const INPROCESS_REVIEWER_SYSTEM_PROMPT = "You have no tools and cannot run commands. Answer only with what the user message asks for.";
+
 function parseSelection(selection: string): { provider: string; modelId: string } | undefined {
 	if (typeof selection !== "string" || selection.length === 0 || !SAFE_MODEL_ID_PATTERN.test(selection)) return undefined;
 	const separatorIndex = selection.indexOf("/");
@@ -164,10 +177,9 @@ function resolveReasoning(thinking: string | undefined, model: Model<Api>): Reas
 	return model.reasoning === false ? { ok: true } : { ok: true, reasoning: thinking as ThinkingLevel };
 }
 
-function sanitizeErrorExcerpt(error: unknown): string {
-	const raw = error instanceof Error ? error.message : String(error);
-	const collapsed = raw.replace(/\s+/g, " ").trim();
-	return collapsed.length <= ERROR_EXCERPT_MAX_CHARS ? collapsed : `${collapsed.slice(0, ERROR_EXCERPT_MAX_CHARS - 1)}…`;
+/** One bounded line of a provider's own error text with credentials, URLs and home paths redacted (S3, #1259). */
+export function sanitizeErrorExcerpt(error: unknown): string {
+	return redactedLine(error instanceof Error ? error.message : String(error), ERROR_EXCERPT_MAX_CHARS);
 }
 
 function refuse(code: InProcessReviewerFailureCode, message: string, evidence?: Record<string, unknown>): Extract<InProcessReviewerOutcome, { kind: "refused" }> {
@@ -216,7 +228,11 @@ export function classifyEmptyOutput(assistant: Pick<AssistantMessage, "stopReaso
  * outcome, never a candidate issue, and this message is what a blocked capture
  * returns as its `reason`.
  */
-function emptyOutputRefusalMessage(cause: InProcessReviewerEmptyOutputCause, routingKey: string, reviewerModel: string, assistant: AssistantMessage): string {
+function emptyOutputRefusalMessage(cause: InProcessReviewerEmptyOutputCause, routingKey: string, reviewerModel: string, assistant: AssistantMessage, requestedMaxTokens: number | undefined, effort: string | undefined, routingSource: string | undefined): string {
+	// The effort in effect and where it is set, so the remedy points at the routing the reviewer actually read.
+	// With no effort set the model still reasons, at its own default, so it is never called "off".
+	const effortState = effort === undefined ? "none set, so the model's default applies" : `now ${effort}`;
+	const effortInEffect = routingSource === undefined ? effortState : `${effortState}; routing from ${routingSource}`;
 	const output = reportedCounter(assistant.usage?.output);
 	const reasoning = reportedCounter(assistant.usage?.reasoning);
 	const facts = [
@@ -225,7 +241,11 @@ function emptyOutputRefusalMessage(cause: InProcessReviewerEmptyOutputCause, rou
 		...(reasoning === undefined ? [] : [`reasoning: ${reasoning}`]),
 	].join("; ");
 	if (cause === INPROCESS_REVIEWER_EMPTY_OUTPUT_CAUSE.REASONING_EXHAUSTED_OUTPUT_BUDGET) {
-		return `Reviewer model ${reviewerModel} exhausted its ${output}-token output budget on reasoning before emitting a verdict for ${routingKey} (${facts}). Route this lens to a reviewer model with a sufficient output ceiling, raise the output budget, or reduce reasoning. No candidate issue is inferred from this generation failure.`;
+		// #1483: a stop below the output ceiling is the provider's limit, not the output budget.
+		if (requestedMaxTokens !== undefined && output !== undefined && output < requestedMaxTokens) {
+			return `Reviewer model ${reviewerModel} spent ${output} output tokens on reasoning and the provider stopped below the ${requestedMaxTokens}-token output ceiling before emitting a verdict for ${routingKey} (${facts}). Route this lens to another reviewer model or lower its reasoning effort (${effortInEffect}). No candidate issue is inferred from this generation failure.`;
+		}
+		return `Reviewer model ${reviewerModel} exhausted its ${output}-token output budget on reasoning before emitting a verdict for ${routingKey} (${facts}). Lower the reasoning effort for ${routingKey} (${effortInEffect}), or route this lens to a reviewer model with a larger output ceiling. No candidate issue is inferred from this generation failure.`;
 	}
 	return `The provider returned no completion for ${routingKey} from reviewer model ${reviewerModel} (${facts}). Retry the slot. No candidate issue is inferred from this generation failure.`;
 }
@@ -418,22 +438,126 @@ export function resolveInProcessReviewerModel(request: Pick<InProcessReviewerReq
 	return { kind: "resolved", model, ...(provider === undefined ? {} : { provider }), providerId: parsed.provider };
 }
 
-/**
- * Runs one reviewer completion in-process: resolve the model, authenticate,
- * map the routing thinking label, and complete exactly one frozen prompt as
- * a single user message. Never retries, never falls back to another model,
- * never reads process.env — every seam is injected through `deps`.
- */
+// The child policy also moves on after transport failures. A reviewer must
+// know the provider refused the request before emitting anything.
+function confirmedRefusal(category: TerminalErrorCategory): boolean {
+	return category === TERMINAL_ERROR_CATEGORY.AUTH || category === TERMINAL_ERROR_CATEGORY.QUOTA
+		|| category === TERMINAL_ERROR_CATEGORY.RATE_LIMIT;
+}
+
+// A single signal can describe both a limit and a failed server. Only treat
+// numbers in status positions as HTTP errors, not e.g. "500 requests per day".
+const MAX_REFUSAL_SIGNAL = 4096;
+// Only a complete count of metered units can disambiguate "returned 5xx".
+// Unknown units and trailing diagnostics stay single-shot.
+const USAGE_COUNT_SUFFIX = /^\s+(?:requests?|tokens?|credits?|calls?|messages?|operations?)(?:\s+(?:per|in the last)\s+(?:\d+(?:\.\d+)?\s+)?(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?))?\.?\s*$/i;
+
+function conflictsWithRefusal(signal: unknown): boolean {
+	if (typeof signal !== "string") return false;
+	if (signal.length > MAX_REFUSAL_SIGNAL) return true;
+	const text = signal;
+	// Require status evidence, not a list of possible quota units. Some
+	// gateways substitute their own reason phrase (e.g. "502 Proxy Error").
+	for (const [, code, reason] of text.matchAll(/\(\s*(?!401\b|403\b|429\b)([45]\d\d)\b([^()]*)/g)) {
+		const phrase = reason.trim().toLowerCase();
+		const standard = STATUS_CODES[Number(code)]?.toLowerCase();
+		if (standard && phrase.startsWith(standard) && !/^\w/.test(phrase.slice(standard.length))) return true;
+		if (!phrase || phrase.startsWith(":") || /^proxy\s+(?:error|failure)\b/.test(phrase)
+			|| /^(?:error|failure)(?:\s*[:,;]|$)/.test(phrase)) return true;
+	}
+	const upstream = /\b(?:returned|received|upstream)\s+5\d\d\b/i.exec(text);
+	if (upstream && !USAGE_COUNT_SUFFIX.test(text.slice(upstream.index + upstream[0].length))) return true;
+	return /(?:^\s*|\b(?:status(?:[\s_-]*code)?|http(?:\/[\d.]+)?|response|error)["']?\s*[:=]?\s*["']?)(?!401\b|403\b|429\b)[45]\d\d\b/i.test(text)
+		|| /unavailable|overloaded|server.?busy|(?:gateway|server|internal|transport).?(?:error|failure)|bad.?gateway|invalid.?request|bad request/i.test(text)
+		|| /\beof\b|end of (?:file|stream)|(?:incomplete|truncated|premature)(?: response| body| read| close| end)/i.test(text)
+		|| /time.?out|timed out|deadline exceeded|connection|connect.?error|stream.?reset|network|socket|fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|other side closed/i.test(text);
+}
+
+function retryableRefusal(assistant: AssistantMessage): TerminalErrorCategory | undefined {
+	if (!Array.isArray(assistant.content) || assistant.content.length || assistant.usage?.output || assistant.usage?.reasoning) return;
+	// The shared classifier chooses one category by priority. A quota hint
+	// must not hide an invalid request or a gateway failure in another field.
+	// A partial scan cannot rule out contradictory evidence.
+	const codes = Array.isArray(assistant.diagnostics) ? assistant.diagnostics : [];
+	if (codes.length > 8) return;
+	if (conflictsWithRefusal(assistant.rawStopReason) || codes.some(diagnostic => conflictsWithRefusal(diagnostic?.error?.code))) return;
+	const signals = [
+		{ rawStopReason: assistant.rawStopReason },
+		...codes.map(diagnostic => ({ diagnostics: [diagnostic] })),
+	];
+	for (const signal of signals) {
+		const category = assistantErrorCategory({ stopReason: "error", ...signal });
+		if (category !== TERMINAL_ERROR_CATEGORY.UNAVAILABLE && !confirmedRefusal(category)) return;
+	}
+	const message = typeof assistant.errorMessage === "string" ? assistant.errorMessage : "";
+	if (message.length > MAX_REFUSAL_SIGNAL) return;
+	// Accept only a complete limit response. Extra text could describe a
+	// transport failure after the request was accepted (e.g. unexpected EOF).
+	if (/^(?:HTTP )?(?:429[: ]+|rate limit exceeded: )(?:too many|maximum) concurrent connections(?: reached)?\.?$/i.test(message)) {
+		return TERMINAL_ERROR_CATEGORY.RATE_LIMIT;
+	}
+	if (conflictsWithRefusal(message)) return;
+	// A bridge login hint alone cannot prove the prompt was refused.
+	const failure = assistantFailure(assistant);
+	if (failure?.loginOnly) return;
+	const category = failure?.errorCategory;
+	if (category === TERMINAL_ERROR_CATEGORY.UNAVAILABLE && /^five_hour limit\b/i.test(message)) return TERMINAL_ERROR_CATEGORY.QUOTA;
+	if (confirmedRefusal(category)) return category;
+}
+
+interface ReviewerChain {
+	deadline: ReturnType<typeof reviewerDeadline>;
+	tried: Set<string>;
+	skipped: Map<string, { model: string; reason: TerminalErrorCategory; resetAt: number }>;
+	retry?: TerminalErrorCategory;
+}
+
+/** Only the owner's explicit steps can replace the primary, under one deadline. */
 export async function runInProcessReviewer(request: InProcessReviewerRequest, deps: InProcessReviewerDeps): Promise<InProcessReviewerOutcome> {
+	if (!request.fallbacks?.length) return reviewerAttempt(request, deps);
+	const shared = sharedCooldown();
+	const chain: ReviewerChain = { deadline: reviewerDeadline(request), tried: new Set(), skipped: new Map() };
+	const cooldown = {
+		available(model: string, at: number) {
+			const limit = shared.activeLimit(model, at);
+			if (limit) chain.skipped.set(model, { model: model.slice(0, 512), ...limit });
+			else chain.skipped.delete(model);
+			return !limit;
+		},
+	};
+	const now = deps.now ?? Date.now;
+	let last: InProcessReviewerOutcome | undefined;
+	try {
+		for (;;) {
+			const pick = pickModel(request.selection, request.fallbacks, { cooldown, now: now(), tried: chain.tried });
+			if (!pick?.model) {
+				const fallbackSkipped = [...chain.skipped.values()];
+				if (last) return fallbackSkipped.length ? { ...last, evidence: { ...last.evidence, fallbackSkipped } } : last;
+				return refuse(INPROCESS_REVIEWER_FAILURE.PROVIDER_FAILED,
+					`All configured models for ${request.routingKey} are cooling down.`, { fallbackTried: [], fallbackSkipped });
+			}
+			chain.retry = undefined;
+			const skippedPrimary = !last && pick.fallback ? request.selection : undefined;
+			last = await reviewerAttempt(pick.fallback ? { ...request, selection: pick.model, thinking: pick.thinking } : request, deps, chain, skippedPrimary);
+			if (!chain.retry) return last;
+		}
+	} finally { chain.deadline.dispose(); }
+}
+
+async function reviewerAttempt(request: InProcessReviewerRequest, deps: InProcessReviewerDeps, chain?: ReviewerChain, skippedPrimary?: string): Promise<InProcessReviewerOutcome> {
 	const began = performance.now();
 	let phase: "configuration" | "auth" | "completion" = "configuration";
 	let resolvedModel: Model<Api> | undefined, resolvedAssistant: AssistantMessage | undefined;
 	let authStarted: number | undefined, completionStarted: number | undefined;
 	let authDurationMs: number | undefined, completionDurationMs: number | undefined;
 	let finalEvidence: Record<string, unknown> | undefined;
+	// Request facts (#1259, #1607): the ceiling asked for and the reasoning label forwarded.
+	let requestedMaxTokens: number | undefined, requestedReasoning: ThinkingLevel | undefined;
 	/** Capture allowlisted facts at one instant, including unfinished phase durations. */
 	const snapshot = (): Record<string, unknown> => {
 		const evidence: Record<string, unknown> = { phase };
+		if (chain) evidence.fallbackTried = [...chain.tried];
+		if (chain?.skipped.size) evidence.fallbackSkipped = [...chain.skipped.values()];
 		/** Omit unavailable or invalid measurements rather than inventing a duration. */
 		const duration = (key: string, value: number | undefined) => {
 			if (typeof value === "number" && Number.isFinite(value) && value >= 0) evidence[key] = value;
@@ -442,6 +566,8 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 		duration("durationMs", now - began);
 		duration("authDurationMs", authDurationMs ?? (authStarted === undefined ? undefined : now - authStarted));
 		duration("completionDurationMs", completionDurationMs ?? (completionStarted === undefined ? undefined : now - completionStarted));
+		if (requestedMaxTokens !== undefined) evidence.requestedMaxTokens = requestedMaxTokens;
+		if (requestedReasoning !== undefined) evidence.reasoning = requestedReasoning;
 		if (resolvedModel !== undefined) {
 			if (typeof resolvedModel.provider === "string" && typeof resolvedModel.id === "string") {
 				evidence.reviewerModel = `${resolvedModel.provider}/${resolvedModel.id}`.slice(0, 512);
@@ -458,6 +584,12 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 		return { ...outcome, evidence: finalEvidence };
 	};
 	try {
+		// A usage block skips primary authentication and dispatch, not configuration validation.
+		if (skippedPrimary !== undefined) {
+			const primary = resolveInProcessReviewerModel({ selection: skippedPrimary, routingKey: request.routingKey }, deps.registry);
+			if (primary.kind === "refused") return finish(primary);
+		}
+		chain?.tried.add(request.selection);
 		const resolved = resolveInProcessReviewerModel(request, deps.registry);
 		if (resolved.kind === "refused") return finish(resolved);
 		const { model, provider, providerId } = resolved;
@@ -465,7 +597,7 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 
 		// Authentication and completion share one monotonic host deadline. Do not
 		// restart its budget after auth or rely on a provider to settle on abort.
-		const deadline = reviewerDeadline(request);
+		const deadline = chain?.deadline ?? reviewerDeadline(request);
 		try {
 			let auth: Awaited<ReturnType<InProcessReviewerRegistry["getApiKeyAndHeaders"]>>;
 			try { auth = await deadline.wait(() => {
@@ -508,7 +640,15 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 			// matching pi's core merge order for explicit header sources.
 			const attributionHeaders = openCodeSessionAttributionHeaders(requestModel, request.sessionId);
 
+			// Evidence only (#1607, #1259): pi-ai already asks for the registry's output
+			// ceiling and reserves answer tokens under a thinking budget; recording it
+			// is what makes a `length` stop interpretable.
+			const modelMaxTokens = requestModel.maxTokens;
+			requestedMaxTokens = Number.isSafeInteger(modelMaxTokens) && modelMaxTokens > 0 ? modelMaxTokens : undefined;
+			requestedReasoning = reasoning.reasoning;
+
 			const context: Context = {
+				systemPrompt: INPROCESS_REVIEWER_SYSTEM_PROMPT,
 				messages: [
 					{
 						role: "user",
@@ -542,12 +682,16 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 			// Observe the composed SDK stream while retaining the original result.
 			// The promise-only compatibility seam has only the overall deadline.
 			let assistant: AssistantMessage;
+			let streamed = false;
 			try {
 				assistant = await deadline.wait(() => {
 					phase = "completion"; completionStarted = performance.now();
 					return provider === undefined ? deps.complete(requestModel, context, options) : readReviewerStream(provider.streamSimple(requestModel, context, options), {
 						routingKey: request.routingKey, firstOutputTimeoutMs: request.firstOutputTimeoutMs, idleTimeoutMs: request.idleTimeoutMs,
-						wait: deadline.wait, timeout: deadline.timeout, onProgress: deps.onProgress,
+						wait: deadline.wait, timeout: deadline.timeout, onProgress: progress => {
+							if (progress.phase === "streaming") streamed = true;
+							return deps.onProgress?.(progress);
+						},
 					});
 				});
 				resolvedAssistant = assistant;
@@ -564,14 +708,15 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 				// own: that is a provider failure, and its partial text is not a review.
 				return finish(refuse(
 					INPROCESS_REVIEWER_FAILURE.PROVIDER_FAILED,
-					`Reviewer completion failed for ${request.routingKey}: the provider reported an aborted completion (${assistant.errorMessage ?? "no provider message"}).`,
+					`Reviewer completion failed for ${request.routingKey}: the provider reported an aborted completion (${sanitizeErrorExcerpt(assistant.errorMessage ?? "no provider message")}).`,
 				));
 			}
 
 			if (assistant.stopReason === "error") {
+				if (chain && !streamed) chain.retry = retryableRefusal(assistant);
 				return finish(refuse(
 					INPROCESS_REVIEWER_FAILURE.PROVIDER_FAILED,
-					`Reviewer completion failed for ${request.routingKey}: ${assistant.errorMessage ?? "unknown provider error"}`,
+					`Reviewer completion failed for ${request.routingKey}: ${sanitizeErrorExcerpt(assistant.errorMessage ?? "unknown provider error")}`,
 				));
 			}
 			if (assistant.content.some((part) => part.type === "toolCall")) {
@@ -590,7 +735,7 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 				// message, so no other empty shape changes its refusal.
 				return finish(cause === undefined
 					? refuse(INPROCESS_REVIEWER_FAILURE.EMPTY_OUTPUT, `Reviewer produced no text for ${request.routingKey} (stopReason: ${stopReason ?? "unknown"}).`)
-					: refuse(INPROCESS_REVIEWER_FAILURE.EMPTY_OUTPUT, emptyOutputRefusalMessage(cause, request.routingKey, `${model.provider}/${model.id}`, assistant), { cause }));
+					: refuse(INPROCESS_REVIEWER_FAILURE.EMPTY_OUTPUT, emptyOutputRefusalMessage(cause, request.routingKey, `${model.provider}/${model.id}`, assistant, requestedMaxTokens, requestedReasoning, request.routingSource), { cause }));
 			}
 
 			const textBytes = Buffer.byteLength(text, "utf8");
@@ -602,7 +747,7 @@ export async function runInProcessReviewer(request: InProcessReviewerRequest, de
 			}
 
 			return finish({ kind: "text", text, reviewerModel: `${model.provider}/${model.id}` });
-		} finally { deadline.dispose(); }
+		} finally { if (!chain) deadline.dispose(); }
 
 	} finally {
 		try {

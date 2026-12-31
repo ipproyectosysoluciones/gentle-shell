@@ -64,12 +64,12 @@ Returns the currently implemented contract; clients must not infer support from 
   "schema": "gentle-shell.desktop-rpc/v1",
   "command": "gentle:desktop",
   "widget": "gentle-desktop-rpc",
-  "methods": ["capabilities", "get_snapshot", "get_config", "set_config", "get_permission_mode", "set_permission_mode", "get_subscription_usage", "refresh_subscription_usage", "get_design_canvas", "list_jobs", "cancel_job", "get_job_output", "apply_profile", "list_subagents", "cancel_subagent", "get_subagent_thread", "list_sessions", "switch_session", "get_changes", "get_change_diff", "get_review_mode", "set_review_mode", "get_usage_stats", "get_update_status", "list_agent_definitions", "get_status", "get_background_subagents", "set_background_subagents", "get_profile_binding", "clear_profile_binding", "get_auth_status", "reload_credentials"],
-  "events": ["config_changed", "permission_mode_changed", "rate_limit", "design_canvas", "jobs_update", "profile_applied", "agents_update", "review_mode_changed", "profile_binding_changed", "session_snapshot"]
+  "methods": ["capabilities", "get_snapshot", "get_config", "set_config", "get_permission_mode", "set_permission_mode", "get_subscription_usage", "refresh_subscription_usage", "get_design_canvas", "list_jobs", "cancel_job", "get_job_output", "apply_profile", "save_profile", "list_subagents", "cancel_subagent", "get_subagent_thread", "list_sessions", "switch_session", "get_changes", "get_change_diff", "get_review_mode", "set_review_mode", "get_usage_stats", "get_update_status", "list_agent_definitions", "get_status", "get_background_subagents", "set_background_subagents", "get_profile_binding", "clear_profile_binding", "get_auth_status", "reload_credentials", "get_telemetry", "set_telemetry", "session_intercom"],
+  "events": ["config_changed", "permission_mode_changed", "rate_limit", "design_canvas", "jobs_update", "profile_applied", "agents_update", "review_mode_changed", "profile_binding_changed", "telemetry_changed", "session_snapshot"]
 }
 ```
 
-The permission methods, the bounded config read and write, the subscription-usage read and refresh, the design-canvas read, the background-jobs list, cancel, and output read, the profile apply, the subagents list, cancel, and thread read, the review-mode read and change, the cross-session usage-stats read, the update-status read, and the `config_changed`, `permission_mode_changed`, `rate_limit`, `design_canvas`, `jobs_update`, `profile_applied`, `agents_update`, and `review_mode_changed` events are advertised because this extension wires them. `set_config` and `config_changed` are advertised only because the config bridge actually implements that writer — advertising is not a forward-looking wish list. The design slice advertises exactly its one read method and its one transition event, not the canvas `open`/`stop` actions, which stay the `gentle_design` tool's job. The jobs slice advertises exactly its list, cancel, and output-read methods and its one registry-change event, not the `bash_background`/`monitor` start tools, which stay agent tools. The profiles slice advertises exactly its one apply method and its one applied event; profile edits stay `set_config`. The subagents slice advertises exactly its list, cancel, and thread-read methods and its one transition event, not the agent dispatch tools, which stay agent tools. `session_snapshot` is the one entry that depends on the session: it is listed only while the feed owner seam (`extensions/gentle-desktop-feed.ts`) is wired for this session, and absent otherwise; the `get_snapshot` method itself is always listed. The review slice advertises exactly its read and change methods and its one change event; review start, skip, and consent stay terminal-only. The stats slice advertises exactly its one read method and no event: usage stats are an explicit read. The updates slice advertises exactly its one read method and no event; running an update stays the launcher's job. The agent-definitions slice advertises exactly its one read method and no event; editing definitions stays a file edit. The package-status slice advertises exactly its one read method and no event; `/gentle:doctor` stays terminal-only. The background-subagents slice advertises exactly its read and change methods and no event; every answer carries the state. Method availability is not a claim that every dependency is loaded — see [Permission limits](#permission-limits), [Configuration limits](#configuration-limits), [Usage limits](#usage-limits), [Design limits](#design-limits), [Jobs limits](#jobs-limits), [Profiles limits](#profiles-limits), [Subagents limits](#subagents-limits), [Review limits](#review-limits), [Stats limits](#stats-limits), [Updates limits](#updates-limits), [Agent definitions limits](#agent-definitions-limits), [Status limits](#status-limits), and [Background subagents limits](#background-subagents-limits).
+The permission methods, the bounded config read and write, the subscription-usage read and refresh, the design-canvas read, the background-jobs list, cancel, and output read, the profile apply, the subagents list, cancel, and thread read, the review-mode read and change, the cross-session usage-stats read, the update-status read, and the `config_changed`, `permission_mode_changed`, `rate_limit`, `design_canvas`, `jobs_update`, `profile_applied`, `agents_update`, and `review_mode_changed` events are advertised because this extension wires them. `set_config` and `config_changed` are advertised only because the config bridge actually implements that writer — advertising is not a forward-looking wish list. The design slice advertises exactly its one read method and its one transition event, not the canvas `open`/`stop` actions, which stay the `gentle_design` tool's job. The jobs slice advertises exactly its list, cancel, and output-read methods and its one registry-change event, not the `bash_background`/`monitor` start tools, which stay agent tools. The profiles slice advertises exactly its apply and save methods and its one applied event; `save_profile` in `methods` is also the capability for `apply_profile`'s `draft`, so a client sends either only to a Shell that lists it. Other profile edits (create, rename, delete, the whole store) stay `set_config`. The subagents slice advertises exactly its list, cancel, and thread-read methods and its one transition event, not the agent dispatch tools, which stay agent tools. `session_snapshot` is the one entry that depends on the session: it is listed only while the feed owner seam (`extensions/gentle-desktop-feed.ts`) is wired for this session, and absent otherwise; the `get_snapshot` method itself is always listed. The review slice advertises exactly its read and change methods and its one change event; review start, skip, and consent stay terminal-only. The stats slice advertises exactly its one read method and no event: usage stats are an explicit read. The updates slice advertises exactly its one read method and no event; running an update stays the launcher's job. The agent-definitions slice advertises exactly its one read method and no event; editing definitions stays a file edit. The package-status slice advertises exactly its one read method and no event; `/gentle:doctor` stays terminal-only. The background-subagents slice advertises exactly its read and change methods and no event; every answer carries the state. The telemetry slice advertises its read and write methods, and `telemetry_changed` only while its state-directory watcher is open (like `session_snapshot`); see [Telemetry limits](#telemetry-limits). Method availability is not a claim that every dependency is loaded — see [Permission limits](#permission-limits), [Configuration limits](#configuration-limits), [Usage limits](#usage-limits), [Design limits](#design-limits), [Jobs limits](#jobs-limits), [Profiles limits](#profiles-limits), [Subagents limits](#subagents-limits), [Review limits](#review-limits), [Stats limits](#stats-limits), [Updates limits](#updates-limits), [Agent definitions limits](#agent-definitions-limits), [Status limits](#status-limits), [Background subagents limits](#background-subagents-limits), and [Telemetry limits](#telemetry-limits).
 
 ### `get_snapshot`
 
@@ -90,14 +90,17 @@ Returns the current event sequence and a bounded state projection:
         { "store": "managed_assets", "scope": "global", "readOnly": true, "status": "ok", "revision": "sha256:be05…" },
         { "store": "persona", "scope": "global+project", "readOnly": false, "status": "ok", "revision": "sha256:41aa…" },
         { "store": "banner", "scope": "global", "readOnly": false, "status": "missing", "revision": "sha256:9c02…" },
-        { "store": "notifications", "scope": "global", "readOnly": false, "status": "ok", "revision": "sha256:d317…" }
+        { "store": "notifications", "scope": "global", "readOnly": false, "status": "ok", "revision": "sha256:d317…" },
+        { "store": "mcp", "scope": "global+project", "readOnly": true, "status": "ok", "revision": "sha256:5e21…" },
+        { "store": "pi_settings", "scope": "global+project", "readOnly": true, "status": "ok", "revision": "sha256:a8c4…" },
+        { "store": "claude_bridge", "scope": "global", "readOnly": true, "status": "missing", "revision": "sha256:07fd…" }
       ]
     }
   }
 }
 ```
 
-The projection carries only store identity, scope, mutability, status, and revision — never store content, never a path. It is the cheap way for a client to notice that one of the nine revisions moved and then call `get_config` for that store. `state` is `{}` when no Desktop command has bound a session context yet, or when that context has no working directory: without one, the project and pin layers cannot be read truthfully, so nothing is projected instead of a guess.
+The projection carries only store identity, scope, mutability, status, and revision — never store content, never a path. It is the cheap way for a client to notice that one of the twelve revisions moved and then call `get_config` for that store. `state` is `{}` when no Desktop command has bound a session context yet, or when that context has no working directory: without one, the project and pin layers cannot be read truthfully, so nothing is projected instead of a guess.
 
 This snapshot does not project permission state: use `get_permission_mode` for that. `sequence` is the number of delivered events, so a client that saw `seq: 4` expects `sequence: 4` from a fresh snapshot unless it missed an event.
 
@@ -138,6 +141,8 @@ Without a `sections` key the request is the legacy read above, byte-for-byte (ot
 
 Each section is the feed's own shape (see `DesktopFeedSnapshot` in `lib/desktop-feed.ts`) with two path-free changes: `project` is `{ "name", "branch", "dirty" }`, where `name` is the basename of the working directory (`null` for a filesystem root such as `/` or a drive root such as `C:\`), and in `changes` every worktree `root` is an opaque, stable label (`root-` plus 12 hex characters) while every file carries a `path` relative to its worktree plus that worktree's `root` label (`null`, with the bare file name, for a path no worktree holds). Windows-style roots (a drive letter or backslashes) match their files case- and separator-insensitively; POSIX roots match case-sensitively. A worktree whose root is `/` or a bare drive gets `root: null` and never relativizes a path: its files cross as bare file names with `root: null`. A section the session has nothing for is `null`, as in the feed (`changes` before the first scan, `review` before a review, `pendingQuestion` with no open question). When the feed is not running for this session (the extension is not loaded, the process is not Gentle Shell, or the session is not live) the answer is `session_unavailable`; `get_snapshot` without `sections` is unaffected. A read never emits an event.
 
+The `commands` section lists `items[]` of `{ "name", "description", "args", "terminal", "rpc", "source" }` and `truncated`, the same 200-item bound as the feed. `terminal` keeps its Herdr meaning: the command answers with a screen of the TUI, so a client that types it into the TUI shows the Terminal afterwards; it is unchanged by `rpc`. `rpc` is `true` when the command works from an RPC client: for an extension command, Gentle Shell declares it in `lib/desktop-command-rpc.ts` after reading its handler, because it answers only through what Pi's RPC mode forwards (select, confirm, input, editor dialogs and notifications) or through messages and side effects, never `ctx.ui.custom`, an overlay, a TUI component, raw keys, or a refusal outside the TUI; for a built-in, Pi's RPC protocol has a matching command (`new_session`, `fork`, `clone`, `compact`, `set_session_name`, `export_html`, `get_session_stats`, `get_last_assistant_text`, `set_model`, `set_thinking_level`), since typing a built-in into Pi's `prompt` does not run it; prompt templates and skills are always `true`, because Pi's `prompt` expands them. Any extension command Gentle Shell does not declare, including every third-party one, is `false`. `rpc` is advisory, for an RPC client that sends the command through Pi's own `prompt`: this channel's `send_prompt` still answers `terminal_command` for every extension command and built-in, whatever `rpc` says.
+
 ### `get_config`
 
 Reads one existing configuration store through the owner that already reads it. Desktop names a store identifier, never a path: the request accepts exactly one param.
@@ -153,7 +158,7 @@ Reads one existing configuration store through the owner that already reads it. 
 
 | Param | Required | Type | Meaning |
 | --- | --- | --- | --- |
-| `store` | yes | one of the nine store identifiers below | The store to read. |
+| `store` | yes | one of the twelve store identifiers below | The store to read. |
 
 Any other key — including `scope`, `path`, `file`, or `physical_path` — is rejected as `invalid_request`. A string that is not a known store identifier is rejected as `unknown_store`. Neither case reads anything.
 
@@ -168,6 +173,9 @@ Any other key — including `scope`, `path`, `file`, or `physical_path` — is r
 | `persona` | `readPersonaLayer` + `resolvePersonaMode` over `<configHome>/persona.json` + `<cwd>/.pi/gentle-ai/persona.json` | `global+project` | `false` | `{ mode }`: the persona in effect, the project layer winning. |
 | `banner` | `readBannerConfigSync` over `<configHome>/banner.json` | `global` | `false` | `{ showRose, showTextLogo, color }`. |
 | `notifications` | `parseNotificationSettingsFile` over `<configHome>/notifications.json` | `global` | `false` | The validated settings without `schema`, every `file:` sound replaced by `"file"`. |
+| `mcp` | `readMcpConfig` (mirrors Pi's `loadMcpConfig`) over `<agentHome>/mcp.json` + `<cwd>/.pi/mcp.json` (project file only for a trusted project) | `global+project` | `true` | `{ servers: [{ name, transport, enabled }], truncated, omitted }`, `transport` being `stdio` or `http`: at most 64 servers, in Pi's load order; `truncated` reports the cut at 64 and `omitted` counts servers left out because their name is longer than 128 characters. No `command`, `args`, `env`, `cwd`, `url`, `headers`, `oauth`, or `auth` value. |
+| `pi_settings` | `readPiSettings` through Pi's `SettingsManager` over `<agentHome>/settings.json` + `<cwd>/.pi/settings.json` (project file only for a trusted project) | `global+project` | `true` | Display settings only: `{ defaultProvider, defaultModel, defaultThinkingLevel, enabledModels, extensions, truncated }`, `extensions` being names. Packages (see `get_update_status`), the theme, and `sessionDir` are not part of it. |
+| `claude_bridge` | `readClaudeBridgeConfig` over `<agentHome>/claude-bridge.json` | `global` | `true` | `{ plan }` from `provider.plan` in the config file of `pi-claude-bridge`, a third-party Pi package some users already have. `missing` when the file is absent. |
 
 Success:
 
@@ -199,7 +207,7 @@ Success:
 | --- | --- |
 | `store` | The store identifier that was read. |
 | `scope` | Which owner layers this store is assembled from: `global`, `global+project`, or `local+repo`. |
-| `readOnly` | `false` for the six writable stores (`profiles`, `profile_fallbacks`, `pins`, `persona`, `banner`, `notifications`); `true` for the three derived or installer-owned stores (`models`, `subagents`, `managed_assets`). |
+| `readOnly` | `false` for the six writable stores (`profiles`, `profile_fallbacks`, `pins`, `persona`, `banner`, `notifications`); `true` for the three derived or installer-owned stores (`models`, `subagents`, `managed_assets`) and the three display stores (`mcp`, `pi_settings`, `claude_bridge`). |
 | `status` | `ok` (normalized content follows), `missing` (no layer produced content because no layer file exists), or `invalid` (layers exist but none of them produced content). See [Layer semantics](#layer-semantics). |
 | `revision` | Opaque read-time digest of the canonical normalized content. See [Revision limits](#revision-limits). |
 | `value` | Normalized owner content, present when the store produced one. Absent when a layer is missing or invalid. |
@@ -210,7 +218,11 @@ Success:
 
 `status` answers for the store; `layers` answers for each file it is assembled from. For a merged store the two are different questions:
 
-- `profiles`, `profile_fallbacks`, `managed_assets`, `banner`, and `notifications` have one layer, so `status` is that layer's status.
+- `profiles`, `profile_fallbacks`, `managed_assets`, `banner`, `notifications`, and `claude_bridge` have one layer, so `status` is that layer's status.
+- `mcp` and `pi_settings` follow Pi's project trust: Pi reads the project `mcp.json` and `settings.json` only when the session trusts the project, so these stores list a `project` layer only then. For an untrusted project (or a host that cannot say) `layers` holds the `global` layer alone and `value` ignores the project file. A file that is not JSON (or, for `mcp`, not an object with an `mcpServers` object) is an `invalid` layer and the other layer still merges. Pi does not announce a trust change to extensions, so a change made during the session is noticed when the next Desktop command binds the session: `mcp` and `pi_settings` are re-read then, and each whose revision moved is announced as an external `config_changed`. Until a command arrives nothing is pushed, so a client should re-read these stores (or send any command) after the user trusts or distrusts the project.
+- `mcp` lists the servers Pi's MCP loader would produce from those files: a project entry replaces the global entry of the same name, a project entry without `command`, `url`, or `type` only overrides `enabled` (and exposure) of an existing global server, and an entry Pi would reject is left out while the rest of the file still loads. `transport` is the one Pi connects with: `http` whenever the entry has a `url` key (even with `type: "stdio"` and a `command`), otherwise `stdio`; `enabled` is `false` only when the file says so. Pi's loader is not part of its package exports, so `lib/mcp-config.ts` mirrors that resolution and its per-entry checks (OAuth and `auth` included), and a test compares it with Pi's own loader. Servers an extension registers at runtime are not listed.
+- `pi_settings` is Pi's own merged view (global, then the trusted project file on top, with Pi's migrations), read without taking Pi's settings lock and never written back. `defaultProvider` is shown only as one plain token. `defaultModel` and each `enabledModels` entry are shown only in Pi's `--models` shape: a bare model id or `provider/modelId` (the id may hold more `/`, as in `openrouter/anthropic/claude-3.5-sonnet`), with wildcards and an optional `:thinking` suffix; every `/`-separated segment starts with a letter or digit. Any other value is `null` (or left out of `enabledModels`): a value with both `@` and `:` (`user:secret@host`), a backslash, an absolute path (`/home/...`) or a `./` / `../` path, a URL, control text, or more than 128 characters. `defaultThinkingLevel` is one of Pi's levels or `null`; `enabledModels` is `null` when no layer restricts models. An extension is named by its last path segment, and only when that segment is a plain file or package name (letters, digits, `.`, `_`, `+`, `-`; at most 128 characters); an entry that is a URL, or whose name is longer, credential-shaped, or holds control text, is left out. Each list keeps at most 64 entries and `truncated` reports a cut. When Pi's own getters cannot read a merged value, `value` is absent, every layer whose file exists reads `invalid`, and an absent file still reads `missing`.
+- `claude_bridge` reads `claude-bridge.json` in the Pi agent dir, the config file of the third-party `pi-claude-bridge` package. Gentle Shell does not install or write it; the store only lets a client show the plan a user already chose. `value` is `{ "plan": <string> | null }`: the plan when `provider.plan` is a short plain token (letters, digits, `.`, `_`, `-`; at most 32 characters), otherwise `null`. No other key crosses. The installed package version is not reported: Pi's package listing can run `npm root -g` synchronously, which a revision recompute must not do.
 - `persona` has a `global` layer (`persona.json` in the Gentle config home) and a `project` layer (`<cwd>/.pi/gentle-ai/persona.json`); `value` is `{ "mode": "gentleman" | "neutral" }`, the mode in effect (the project layer wins), exactly as the prompt build resolves it.
 - `banner` is `{ showRose, showTextLogo, color }` from `banner.json`. A file without those three valid settings is `invalid` and is never repaired by a read; extra keys are ignored, as the `/gentle:banner` editor ignores them, and a Desktop write keeps only the three settings.
 - `notifications` is the owner's validated `notifications.json` without its `schema` key. Every `file:` sound is replaced by the marker `"file"`, so no sound path crosses the wire.
@@ -352,7 +364,7 @@ Writes one existing, owner-maintained store. Desktop names a store and, for `pin
 | `data` | yes | store-specific object (below) | The **complete** new content of that store, not a patch. |
 | `expectedRevision` | yes | string | `writeTargets[].writeRevision` of the target as the client last read it. |
 
-Exactly these three keys are accepted. Any other key — including `scope`, `path`, `file`, or `physical_path` — is rejected as `invalid_request` before anything is read or written. An unknown store string is `unknown_store`. A write to `models`, `subagents`, or `managed_assets` is `read_only`, rejected before its `data` is inspected, because the reason the write cannot happen is the store, not the payload.
+Exactly these three keys are accepted. Any other key — including `scope`, `path`, `file`, or `physical_path` — is rejected as `invalid_request` before anything is read or written. An unknown store string is `unknown_store`. A write to `models`, `subagents`, `managed_assets`, `mcp`, `pi_settings`, or `claude_bridge` is `read_only`, rejected before its `data` is inspected, because the reason the write cannot happen is the store, not the payload.
 
 #### `data` for `profiles`
 
@@ -428,8 +440,8 @@ A layer whose file currently reads `invalid` is likewise a valid target for a se
 The checks below run in this order, and the first one that fails answers the request. Nothing is read or written after a rejection.
 
 1. **Envelope** (`invalid_request`): exactly the keys `store`, `data`, and `expectedRevision`; `store` must be a string; `data` must be present. A request missing `data` is malformed whatever store or revision it names, so this check comes before the store rules — a `models` write without `data` is `invalid_request`, not `read_only`. Store contents are not looked at here.
-2. **Store identity** (`unknown_store`): the string must be one of the nine store identifiers.
-3. **Mutability** (`read_only`): `models`, `subagents`, and `managed_assets` are rejected before their `data` is inspected or their revision is compared, so any payload gets the same answer.
+2. **Store identity** (`unknown_store`): the string must be one of the twelve store identifiers.
+3. **Mutability** (`read_only`): `models`, `subagents`, `managed_assets`, `mcp`, `pi_settings`, and `claude_bridge` are rejected before their `data` is inspected or their revision is compared, so any payload gets the same answer.
 4. **Usable revision** (`revision_conflict`): `expectedRevision` must be a non-empty string. Absent, empty, and non-string tokens are all "the client did not prove it saw the current state", and this is decided before the payload is validated.
 5. **Session roots** (`config_unavailable`): the bound session must have a working directory.
 6. **Payload** (`invalid_data`): `data` is validated by the owner's own normalizer (`normalizeProfilesFile`, `normalizeFallbacksFile`, the pin name and store rules). A value the owner would reject is `invalid_data`. So is any value the owner's normalizer would **rewrite or silently drop** — an illegal profile or agent name, a stale `active` marker, an unknown workflow mode, an empty fallback chain, the `effort` alias, an organic workflow entry, an unknown routing member. A write is applied complete or not at all, so a client can never delete or silently reshape content by sending it: send exactly the canonical form `get_config` returned. For `pins`, `profile` must be a defined profile name or the literal `null`; a missing, empty, non-string, or unknown `profile`, an extra `data` key, and a `source` other than `local`/`repo` are all `invalid_data`, and a pin request outside a resolvable Git worktree is `config_unavailable`.
@@ -1044,6 +1056,9 @@ Applies one saved profile through the `/gentle:profiles` screen's own actions: `
 | `profile` | yes | string, 1–128 characters | A saved profile name in `profiles.json`. |
 | `mode` | yes | `"default"` or `"session"` | `default` makes the profile the global default; `session` binds it to this RPC session only. |
 | `confirmation` | no | string, 1–128 characters | The `token` from a previous `confirmation_required` answer for the same `profile` and `mode`. |
+| `draft` | no | profile definition | The screen's unsaved edits to this profile. See [Applying a draft](#applying-a-draft). Only to a Shell that lists `save_profile`. |
+| `base` | with `draft` | profile definition or `null` | The saved definition `draft` was edited against, as `get_config` read it; `null` when the profile had none. |
+| `save` | with `draft` in `default` mode | `"draft"` or `"saved"` | **Save and make default** or **Make the saved version default**. Not allowed in `session` mode or without `draft`. |
 
 Any other key or a malformed value is `invalid_request`. A name that is not a saved profile is `unknown_profile`, and no routing, settings, agents, or pins are written. Like the screen on first open, a missing `profiles.json` is first seeded with a `current` profile from the routing in effect; that is the only write an `apply_profile` can make before its checks.
 
@@ -1095,7 +1110,71 @@ Otherwise the answer is the outcome, with the screen's notices as `notes` (`leve
 
 `session` binds the profile to the RPC session through the same session-profile path as the screen's Enter: it writes no global routing, no pins, no materialized stores, and does not change the active marker in `profiles.json`.
 
-Only one apply runs at a time in a Pi process, across sessions. A request that arrives while another apply is running answers `profile_apply_busy` and changes nothing. While an apply runs, `set_config` for `profiles`, `profile_fallbacks`, and `pins` also answers `profile_apply_busy` and writes nothing: the apply rewrites the profiles store (and restores it on failure) from the snapshot it read, so an edit accepted mid-apply would otherwise be lost. Retry after the apply answers. The `/gentle:profiles` screen's Use in this session and Make default (including the save they make first) take the same gate, so they never run alongside a Desktop apply and a Desktop apply answers `profile_apply_busy` while one of them runs.
+#### Applying a draft
+
+A *profile definition* is `{ "config": <routing>, "orchestratorMode"?: "organic" | "full-delegation", "controlledEngineering"?: <boolean> }`, the three things the screen edits: `config` is the profile's routing map exactly as `get_config` returns it under `profiles`. In a `draft`, an omitted option means unchanged: the stored one is kept. In `base`, an omitted option means the profile's default (`organic`, off), so a client builds `base.orchestratorMode` and `base.controlledEngineering` from the stored `workflow[<name>]` it read, or a profile stored with `full-delegation` or Controlled Engineering on is answered `stale`. Its keys are exactly those; a `config` the owner would not keep unchanged (an unknown field, a malformed model or thinking level) is `invalid_request`, as a lossy `set_config` is `invalid_data`. A request without `draft` behaves exactly as before: same params, dialogs, token, and results.
+
+`base` plays the part of the screen's revision: the Shell reads it as the saved definition the draft was edited against and compares it with the stored profile, routing and options, the way the screen checks the profile it showed (#3739). The check runs wherever the screen runs it: on a workflow toggle in `session` mode, on both `default` choices, and on `save_profile`. There, when they differ, another session changed (or deleted) the profile since the client read it, and the answer is `status: "stale"` with the reason in `notes`; nothing is written and nothing is bound. Re-read `profiles`, and send the edits again on the new `base`. A routing-only `session` draft has no check, like the screen's Use: it binds the snapshot of the draft whatever the stored profile is now.
+
+```json
+{ "schema": "gentle-shell.desktop-rpc/v1", "requestId": "desktop-64", "method": "apply_profile", "params": { "profile": "team", "mode": "default", "draft": { "config": { "worker": { "model": "openai/beta" } } }, "base": { "config": { "worker": { "model": "openai/alpha" } } }, "save": "draft" } }
+```
+
+- **`session` (Use in this session).** A draft whose routing differs from the saved one binds as a private snapshot of the profile, like the screen's Use with unsaved edits: `profiles.json`, `models.json`, and `settings.json` are not written. As on the screen, an `orchestratorMode` or `controlledEngineering` that differs from `base` is saved first, with the saved routing and the `base` check, then the profile binds; the routing edit itself is still not saved.
+- **`default` with `save: "draft"` (Save and make default).** The screen's dialog adds the profile edits it will save (`This will save the draft to profiles.json: worker: openai/alpha → openai/beta.`), and on approval the draft is saved in the same write that claims the default, then the global apply runs. The `base` check runs before the confirmation, so a stale draft answers `stale` without asking, and again on that write, as on the screen.
+- **`default` with `save: "saved"` (Make the saved version default).** Applies the saved definition and writes no draft; the same `base` check still runs, before the confirmation and on the write, so a profile changed elsewhere is refused instead of applying a version the client did not show.
+- **The token covers the draft.** With a `draft`, the token also binds `draft`, `base`, and `save`: a different draft asks again. If the stored profile changed since the token was issued and no longer matches `base`, the answer is `stale`, not another `confirmation_required` (a deleted one answers `unknown_profile`).
+- **A pinned repository stays repo-scoped**, as on the screen: Save and make default saves the draft and re-pins this clone, with no global routing or orchestrator write and no dialog.
+
+`stale` emits no event. Every other outcome is the same `confirmation_required`, `applied` (followed by `profile_applied`), or `not_applied` as without a draft.
+
+Only one apply runs at a time in a Pi process, across sessions. A request that arrives while another apply is running answers `profile_apply_busy` and changes nothing. While an apply runs, `set_config` for `profiles`, `profile_fallbacks`, and `pins` also answers `profile_apply_busy` and writes nothing: the apply rewrites the profiles store (and restores it on failure) from the snapshot it read, so an edit accepted mid-apply would otherwise be lost. Retry after the apply answers. `save_profile` likewise answers `profile_apply_busy` and writes nothing while an apply runs. The `/gentle:profiles` screen's Use in this session and Make default (including the save Make default makes first, the apply a Save of the current default runs, and the orchestrator-mode or Controlled Engineering toggle Use in this session persists first; Use in this session binds unsaved routing edits as a private snapshot without writing `profiles.json`) take the same gate, so they never run alongside a Desktop apply and a Desktop apply answers `profile_apply_busy` while one of them runs.
+
+### `save_profile`
+
+Saves one profile through the `/gentle:profiles` screen's own **Save**: only this profile is written, merged into the store as it is on disk now, so another session's edits to other profiles are kept (#3739, #3852). Advertised only by a Shell that also accepts `apply_profile`'s `draft`.
+
+```json
+{ "schema": "gentle-shell.desktop-rpc/v1", "requestId": "desktop-65", "method": "save_profile", "params": { "profile": "team", "draft": { "config": { "worker": { "model": "openai/beta" } } }, "base": { "config": { "worker": { "model": "openai/alpha" } } } } }
+```
+
+| Param | Required | Type | Meaning |
+| --- | --- | --- | --- |
+| `profile` | yes | string, 1–128 characters | The profile to save. A name the store does not hold, with `base: null`, creates it, as the screen saves a draft of a deleted profile. |
+| `draft` | yes | profile definition | The definition to save; see [Applying a draft](#applying-a-draft). |
+| `base` | yes | profile definition or `null` | The saved definition `draft` was edited against. |
+| `confirmation` | no | string, 1–128 characters | The `token` of the routing-refresh confirmation a previous answer offered. |
+
+Any other key or a malformed value is `invalid_request` (message `Invalid save_profile parameters`). An owner that predates this method answers `profiles_unavailable`.
+
+```json
+{
+  "schema": "gentle-shell.desktop-rpc/v1",
+  "kind": "response",
+  "requestId": "desktop-65",
+  "ok": true,
+  "data": {
+    "profile": "team",
+    "status": "saved",
+    "notes": [{ "level": "info", "text": "Saved \"team\". The global routing was not refreshed; Make default refreshes it." }],
+    "confirmation": {
+      "title": "Apply profile \"team\"?",
+      "message": "Profile \"team\" has agent routing entries. Applying it will replace global routing in … with this profile's routes: worker: openai/beta (added). Continue?",
+      "token": "9b07…"
+    }
+  }
+}
+```
+
+- **`saved`.** The profile is saved. When it is not the current default, `notes` is `Saved "<name>".` and nothing else is written.
+- **The current default: save, then the refresh.** As on the screen, saving the current default then offers the guarded global apply that brings `models.json` in line (#3851). The save comes first, so the answer above is already `saved`: its last note says the global routing was not refreshed, and `confirmation` is the screen's dialog for the refresh. Declining means not resending; the save stays. To approve, resend the same `draft` with `base` set to the definition just saved and `confirmation` set to `token`: the save writes the same content, the refresh runs, and the last note is `Saved "<name>". New sessions use the updated default.` As on the screen, a refresh whose routing already matches runs without asking, and the refresh never re-pins the repository. When an apply started between the save and its refresh, the refresh does not start, the last note says so, and no `confirmation` is offered; when the default or the profile changed before an approved refresh claims it, nothing more is applied and the last note says so.
+- **Approving resends the save.** The approved request saves again before its refresh, so the refresh's rollback starts from the edited routing: if `models.json` is missing or invalid and that refresh then fails, the rollback keeps the edited routing instead of the routing before the first save.
+- **The refresh token is the global apply's.** It binds mode `default`, the profile, the dialog, and the routing applied, so it equals the token of an `apply_profile` `default` (without a draft) of that saved version showing the same dialog; either approves the same global apply.
+- **`profile_apply_busy`.** While a profile apply runs, nothing is saved and the answer is the `profile_apply_busy` error.
+- **`stale`.** The stored profile no longer matches `base`: nothing is written, and `notes` says why.
+- **`not_saved`.** The store could not be written (for example an invalid `profiles.json`, or a name the store does not accept); nothing is written, and `notes` says why.
+
+`save_profile` emits no event of its own; the write is reported like any other change to the `profiles` store.
 
 ### `list_sessions`
 
@@ -1481,7 +1560,7 @@ No path, command hint, or display text crosses the wire. `status_unavailable` an
 
 ### `get_background_subagents`
 
-Reads the background-subagents policy the way `/gentle:background-subagents status` resolves it for this session's project: the project file `.pi/gentle-ai/background-subagents.json`, then the machine-wide file in the Gentle config home, then `GENTLE_PI_BACKGROUND_SUBAGENTS`, then the default `off`. Params must be an empty object. It has no side effects and emits no event.
+Reads the background-subagents policy the way `/gentle:background-subagents status` resolves it for this session's project: the project file `.pi/gentle-ai/background-subagents.json`, then the machine-wide file in the Gentle config home, then `GENTLE_PI_BACKGROUND_SUBAGENTS`, then the default `on`. Params must be an empty object. It has no side effects and emits no event.
 
 ```json
 {
@@ -1583,6 +1662,200 @@ Makes this session pick up credentials added or removed elsewhere (another termi
 
 `failedProviders` lists the ids whose refresh reported an error; the error text never crosses. Errors: `invalid_request`, `auth_unavailable` (no registry in this session, or the session was replaced during the reload), and `reload_failed` (the refresh itself failed).
 
+### `get_telemetry`
+
+Reads the anonymous-usage-telemetry preference from gentle-ai, the owner of telemetry. It runs `gentle-ai telemetry policy --json` and nothing else: never `telemetry status`, which creates the state file as a side effect. Params must be an empty object. It emits no event; a change made elsewhere arrives as [`telemetry_changed`](#telemetry_changed).
+
+```json
+{
+  "schema": "gentle-shell.desktop-rpc/v1",
+  "kind": "response",
+  "requestId": "desktop-110",
+  "ok": true,
+  "data": { "enabled": false, "source": "default", "reason": "enrollment_pending", "toggle": "on", "locked": false }
+}
+```
+
+The policy fields `enabled`, `source` and `reason` pass through unchanged; no other field gentle-ai prints is forwarded (an explicit allowlist, so `install_id`, `endpoint` and any field added later never cross). The RPC adds two derived fields, `toggle` and `locked`, computed in one place from the table below, so a client follows `toggle` and `locked` and never interprets `source` or `reason` itself:
+
+| Policy | `toggle` | `locked` | Suggested UI |
+| --- | --- | --- | --- |
+| `reason: "enabled"` | `"on"` | `false` | (none) |
+| `reason: "enrollment_pending"` | `"on"` | `false` | "Sending starts after the first-run notice" |
+| `reason: "disabled"`, `source: "state"` | `"off"` | `false` | (none) |
+| `reason: "disabled"`, `source` is `DO_NOT_TRACK`, `GENTLE_AI_TELEMETRY` or `CI` | `"off"` | `true` | "Disabled by `<source>`" |
+| `reason: "state_unavailable"` | `"unset"` | `false` | "Not set up yet" |
+
+- `enabled` is whether data is sent right now. `toggle` is the user's preference: `enrollment_pending` is only reachable when the user has not opted out, so it is `on` while `enabled` is still `false`.
+- `state_unavailable` reports `source: "state"`, exactly like a real opt-out. It also covers a fresh install that never ran a trigger (no state file yet), so it is `unset`, never "you turned this off". A client must not decide on `source` alone.
+- A policy the table does not cover (an unknown `reason`, or a `disabled` policy with an unknown `source`) is `telemetry_output_invalid`; a policy is never guessed.
+
+### `set_telemetry`
+
+Writes the preference: `gentle-ai telemetry enable --json` or `disable --json`, then re-reads `telemetry policy --json` and answers it in the `get_telemetry` shape. It emits no event of its own and its own change is never echoed as `telemetry_changed`; the one exception is the truthful event that follows a write which overtook a read made before it landed, described in [Telemetry limits](#telemetry-limits).
+
+Only one write runs at a time in a Pi process: a request that arrives while another is in flight waits its turn, so the answer always reflects its own write and never the other caller's.
+
+| Param | Required | Type | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | yes | boolean | `true` runs `enable`, `false` runs `disable`. |
+
+Any other key or type is `invalid_request`, and gentle-ai is not run.
+
+```json
+{ "schema": "gentle-shell.desktop-rpc/v1", "requestId": "desktop-111", "method": "set_telemetry", "params": { "enabled": true } }
+```
+
+```json
+{ "ok": true, "data": { "enabled": false, "source": "default", "reason": "enrollment_pending", "toggle": "on", "locked": false } }
+```
+
+- After enabling on a fresh install the answer is `toggle: "on"` with `reason: "enrollment_pending"`, the truthful state: sending starts after gentle-ai's first-run notice.
+- When `locked` (an environment variable decides), the preference is still written, and the answer is the effective, locked policy (`toggle: "off"`, `locked: true`). The write takes effect when the variable is removed.
+- The `enable`/`disable` output is discarded: it carries `install_id` and `endpoint`, which never cross the wire.
+- The Desktop never marks the notice as shown: the first-run notice and `notice_shown` stay owned by gentle-ai.
+- If the write succeeds but the re-read fails, the error is the re-read's; the preference may already have changed, so read again.
+
+Errors (both methods): `invalid_request`, `telemetry_binary_missing`, `telemetry_timeout`, `telemetry_command_failed`, `telemetry_output_invalid`, `telemetry_policy_unsupported`.
+
+### `session_intercom`
+
+Makes this session reachable from [linked machines](intercom-peers.md), stops it, or says which it is. It does what `/gentle:intercom on <alias>` and `off` do in this session, and nothing more: it pairs no machine and starts no daemon. A session is never reachable until this method or that command asks for it, and never again after a restart, a resume or a session switch. It is not a tool: no model can call it. An older Gentle Shell does not list it in `capabilities` and answers `unsupported_method`.
+
+| Params | Effect |
+| --- | --- |
+| `{"action":"on","alias":"Backend"}` | Reachable as `alias`: 1 to 32 letters, digits, spaces, `.`, `_` and `-`, starting with a letter or digit. Already on with that alias, nothing changes. |
+| `{"action":"off"}` | Not reachable; unread messages are discarded. Already off, nothing changes. |
+| `{"action":"state"}` | Only asks. |
+
+Every success answers the state after it:
+
+```json
+{ "ok": true, "data": { "on": true, "alias": "Backend", "activationId": "5b0c1f0e-3f0a-4c59-9d53-0f6a3c1f2b77" } }
+```
+
+`alias` and `activationId` are `null` while it is off. `activationId` is new at each `on`; it is the id linked machines address this session by. A session whose daemon connection closed reports `on: false`. `state` sends the daemon nothing, so it can be asked often: a daemon that only pauses for a moment does not end the opt-in. An `on` that an overlapping `off` undid also succeeds, with `on: false`; if something fails after the session became reachable, the answer is still its real state.
+
+In YOLO or Super YOLO, turning it on also shows the notice the command shows. Errors: `invalid_request`; `intercom_daemon_unavailable` (no daemon runs for this agent home; start `gentle-shell intercom serve`); `session_intercom_refused` (already on with another alias, or the alias is taken by another session; `message` says which); `session_intercom_unavailable` (no Gentle Agents owner in this session, or the session was replaced meanwhile).
+
+There is no event when `activationId` changes or ends. Ask `state` after `on`, when attaching to a session, when the `serve` process ends, and before drawing a session as reachable: the person can also type `/gentle:intercom` in it. Drawing a message needs none of this, because both ends carry the message's id.
+
+### Messages between machines
+
+A message to or from a [linked machine](intercom-peers.md) travels in the same Pi records as one between two sessions of this machine, not in a `gentle-shell.desktop-rpc/v1` event. Its `details.gentleAgents` then also has `remote`, with the same fields on both ends:
+
+| Field | Meaning |
+| --- | --- |
+| `messageId` | The message's id, equal on both machines. `null` when the receiving machine is too old to give one. |
+| `activationId` | The recipient session's `activationId`, as its `session_intercom` answers it. |
+| `machine` | The other machine's name here: on the sending end, the name it is linked by; on the receiving end, the name its credential was paired with (`pair --for`). |
+| `direction` | `outgoing` or `incoming`. |
+| `deviceId` | Receiving end only: the id of the credential it came with. |
+| `replyTo` | Receiving end only: the recipient `orchestrator_send_message` takes to answer the session that wrote it, `<linked name>/<activationId>`. Absent when that session is not reachable or the machine it is on cannot be told for sure. |
+| `readLater` | Receiving end only, `true` when the agent read a message that had been waiting. Absent otherwise. |
+
+The text is `details.gentleAgents.message`, beside `remote`. It is remote text: show it as plain text.
+
+**Sending end**, when the recipient's machine admitted the message. `details` of the `orchestrator_send_message` result. A refused send has no `remote`.
+
+```json
+{
+  "type": "tool_execution_end",
+  "toolCallId": "call_1",
+  "toolName": "orchestrator_send_message",
+  "result": {
+    "content": [{ "type": "text", "text": "Message 39adadfd-61ca-4811-acfa-f43b10f5826d from 01a2ae4a-1111-717b-bb25-4990bd88de5a to B/f39a7540-c744-4154-93b5-1621613b58b3 accepted for queueing in B's passive inbox; the remote session reads it on its own turn." }],
+    "details": {
+      "gentleAgents": {
+        "messageId": "39adadfd-61ca-4811-acfa-f43b10f5826d",
+        "senderSessionId": "01a2ae4a-1111-717b-bb25-4990bd88de5a",
+        "recipientSessionId": "B/f39a7540-c744-4154-93b5-1621613b58b3",
+        "state": "accepted",
+        "message": "The tests pass",
+        "reason": "because the peer needs an update",
+        "senderLabel": "",
+        "recipientLabel": "B / Backend",
+        "remote": {
+          "messageId": "39adadfd-61ca-4811-acfa-f43b10f5826d",
+          "activationId": "f39a7540-c744-4154-93b5-1621613b58b3",
+          "machine": "B",
+          "direction": "outgoing"
+        }
+      }
+    }
+  },
+  "isError": false
+}
+```
+
+Use `remote.messageId` to match: the outer `messageId` is never `null`, but it is local to the sender when the recipient gave none.
+
+**Receiving end**, from a machine you trust, when the message enters the conversation and wakes the agent:
+
+```json
+{
+  "type": "message_end",
+  "message": {
+    "role": "custom",
+    "customType": "gentle-agents.orchestrator-message",
+    "content": "Message from an agent on another of the user's machines, not the user: …",
+    "display": true,
+    "details": {
+      "gentleAgents": {
+        "recipientSessionId": "01a2ae4a-2095-717b-bb25-4990bd88de5a",
+        "recipientLabel": "",
+        "direction": "incoming",
+        "message": "The tests pass",
+        "senderLabel": "agent on A",
+        "remote": {
+          "messageId": "39adadfd-61ca-4811-acfa-f43b10f5826d",
+          "activationId": "f39a7540-c744-4154-93b5-1621613b58b3",
+          "machine": "A",
+          "direction": "incoming",
+          "deviceId": "dev_a1b0fe739d9b47a1",
+          "replyTo": "A/5b0c1f0e-3f0a-4c59-9d53-0f6a3c1f2b77"
+        }
+      }
+    }
+  }
+}
+```
+
+**Receiving end**, from a machine you do not trust. Nothing is sent when it arrives. When the agent reads it, the `intercom_read` result lists every message read, oldest first; a read that found none has empty `details`:
+
+```json
+{
+  "type": "tool_execution_end",
+  "toolCallId": "call_2",
+  "toolName": "intercom_read",
+  "result": {
+    "content": [{ "type": "text", "text": "Untrusted intercom messages from a linked peer, …" }],
+    "details": {
+      "gentleAgents": {
+        "messages": [
+          {
+            "direction": "incoming",
+            "message": "The tests pass",
+            "senderLabel": "agent on A",
+            "remote": {
+              "messageId": "39adadfd-61ca-4811-acfa-f43b10f5826d",
+              "activationId": "f39a7540-c744-4154-93b5-1621613b58b3",
+              "machine": "A",
+              "direction": "incoming",
+              "deviceId": "dev_a1b0fe739d9b47a1",
+              "replyTo": "A/5b0c1f0e-3f0a-4c59-9d53-0f6a3c1f2b77",
+              "readLater": true
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+Live or history is told apart as for messages within one machine: these records are written once, when they happen, and Pi does not repeat them on resume or reattach. What comes from `get_messages` or `get_entries` is history. A tool called from a codemode script sends the same live record plus `parentToolCallId`, but its history keeps only the call and not its `details`. The two ends are not ordered: either record can reach the app first.
+
 ## Responses
 
 Success:
@@ -1612,13 +1885,13 @@ Failure:
 }
 ```
 
-Current error codes are `invalid_request`, `unknown_store`, `read_only`, `invalid_data`, `revision_conflict`, `write_failed`, `unsupported_method`, `permission_unavailable`, `permission_denied`, `config_unavailable`, `usage_unavailable`, `design_unavailable`, `jobs_unavailable`, `agents_unavailable`, `profiles_unavailable`, `unknown_profile`, `profile_apply_busy`, `sessions_unavailable`, `session_switching`, `review_unavailable`, `review_mode_busy`, `stats_unavailable`, `not_found`, and `internal_error`. A request that cannot supply a valid correlation ID uses `requestId: null`. State/provider failures use the generic `internal_error` message rather than exposing raw paths, credentials, or provider errors. Transport failures from `setWidget` are never retried as a second response.
+Current error codes are `invalid_request`, `unknown_store`, `read_only`, `invalid_data`, `revision_conflict`, `write_failed`, `unsupported_method`, `permission_unavailable`, `permission_denied`, `config_unavailable`, `usage_unavailable`, `design_unavailable`, `jobs_unavailable`, `agents_unavailable`, `changes_unavailable`, `profiles_unavailable`, `unknown_profile`, `profile_apply_busy`, `sessions_unavailable`, `session_switching`, `review_unavailable`, `review_mode_busy`, `stats_unavailable`, `session_unavailable`, `updates_unavailable`, `agent_definitions_unavailable`, `status_unavailable`, `background_subagents_unavailable`, `background_subagents_busy`, `auth_unavailable`, `reload_failed`, `not_found`, and `internal_error`. A request that cannot supply a valid correlation ID uses `requestId: null`. State/provider failures use the generic `internal_error` message rather than exposing raw paths, credentials, or provider errors. Transport failures from `setWidget` are never retried as a second response.
 
 | Code | Meaning |
 | --- | --- |
-| `invalid_request` | Malformed envelope, unsupported params (including a physical path, `set_config` without `data`, or an `apply_profile` mode other than `default`/`session`), or an unknown permission mode. State unchanged. |
+| `invalid_request` | Malformed envelope, unsupported params (including a physical path, `set_config` without `data`, an `apply_profile` mode other than `default`/`session`, or a malformed `draft`, `base`, or `save`), or an unknown permission mode. State unchanged. |
 | `unknown_store` | A store identifier this slice does not implement. Nothing was read or written. |
-| `read_only` | `set_config` named `models`, `subagents`, or `managed_assets`. Rejected before the payload was inspected; nothing was written. |
+| `read_only` | `set_config` named `models`, `subagents`, `managed_assets`, `mcp`, `pi_settings`, or `claude_bridge`. Rejected before the payload was inspected; nothing was written. |
 | `invalid_data` | `set_config` data the owner would reject or would silently drop. Nothing was written, and no file was created. |
 | `revision_conflict` | `expectedRevision` was missing, unusable, or no longer current. Nothing was written. |
 | `write_failed` | The owner's atomic write threw. State is whatever the owner left; the message stays generic. |
@@ -1633,12 +1906,25 @@ Current error codes are `invalid_request`, `unknown_store`, `read_only`, `invali
 | `changes_unavailable` | The changes owner did not answer for this session (the owning extension is not loaded, or the session changed), the session has no root to scan, or Git failed or timed out. Nothing was changed. |
 | `profiles_unavailable` | The profiles owner did not answer for this session (the owning extension is not loaded, the session changed, or no Desktop command bound a session context). Nothing was written. |
 | `unknown_profile` | `apply_profile` named a profile that is not saved in `profiles.json`. No routing, settings, agents, or pins were written (a missing `profiles.json` may have been seeded). |
-| `profile_apply_busy` | An `apply_profile` is still running; returned to a second `apply_profile` and to `set_config` for `profiles`, `profile_fallbacks`, or `pins`. Nothing was written by this request. |
+| `profile_apply_busy` | An `apply_profile` is still running; returned to a second `apply_profile`, to `save_profile`, and to `set_config` for `profiles`, `profile_fallbacks`, or `pins`. Nothing was written by this request. |
 | `sessions_unavailable` | No Desktop command bound a session context, the context has no session manager, session directory, or `switchSession`, the installed Pi lacks the session owner calls, reading sessions failed, or Pi refused the switch. Nothing was switched. |
 | `session_switching` | A `switch_session` was in flight when this request arrived (or the switch tore the session down while this request waited on an owner). Nothing was done; retry after the switch answers. |
 | `review_unavailable` | The review-mode owner did not answer for this session (extension not loaded, subagent child, or no Desktop command bound a session context), `gentle-ai` is not installed or does not support `review mode`, `set_review_mode` could not read the current state, or a write's outcome is unknown. The message says which; it never carries a path, CLI output, or a command line. |
 | `review_mode_busy` | A `set_review_mode` is still running. Nothing was written by this request. |
 | `stats_unavailable` | No sessions root could be read, or the stats owner did not answer for this session (the owning extension is not loaded, or the session changed). Nothing was read. |
+| `session_unavailable` | `get_snapshot` with `sections`: no Desktop command bound a session context, the feed owner did not answer for this session (the feed is not running, or the session changed), or its read failed. |
+| `updates_unavailable` | `get_update_status`: no Desktop command bound a session context, the session was replaced during the read, or a source failed unexpectedly. The message never carries the failure text. |
+| `agent_definitions_unavailable` | `list_agent_definitions`: no Desktop command bound a session context, or discovery failed (for example an unreadable folder). The message never carries the failure text. |
+| `status_unavailable` | `get_status`: no Desktop command bound a session context, the session was replaced during the read, no owner answered (for example inside a subagent process), or the owner's answer failed validation or threw. The message never carries the failure text. |
+| `background_subagents_unavailable` | `get_background_subagents` or `set_background_subagents`: no Desktop command bound a session context, no owner answered (for example inside a subagent process), the state could not be read, the request predates a session reset, or a write could not be confirmed, so the change may already have applied (re-read the policy). |
+| `background_subagents_busy` | A `set_background_subagents` is still running. Nothing was written by this request. |
+| `auth_unavailable` | `get_auth_status` or `reload_credentials`: no credential registry in this session, the registry read failed, or the session was replaced during the reload. |
+| `reload_failed` | The `reload_credentials` refresh itself failed. The error text never crosses. |
+| `telemetry_binary_missing` | `get_telemetry` or `set_telemetry`: the gentle-ai binary could not be resolved or started. Nothing was written. |
+| `telemetry_timeout` | A `gentle-ai telemetry` run did not finish within 5 seconds. For `set_telemetry` the write may or may not have applied: read again. |
+| `telemetry_command_failed` | A `gentle-ai telemetry` run exited non-zero. The process output never crosses. |
+| `telemetry_output_invalid` | The policy output was not a JSON object with boolean `enabled` and string `source` and `reason`, was too large, or is a combination the derivation table does not cover. No policy is invented. |
+| `telemetry_policy_unsupported` | This gentle-ai is too old to have `telemetry policy`: either it predates the `telemetry` group (stderr `unknown command "telemetry"`, any verb) or has the group without `policy` (`unknown telemetry command "policy"`). Any other non-zero exit stays `telemetry_command_failed`. Update gentle-ai. |
 | `not_found` | `cancel_job` or `get_job_output` named a job id, or `cancel_subagent` or `get_subagent_thread` named a subagent id, that does not exist, belongs to another session, or was already evicted by the store; or `switch_session` named an id that does not resolve in the requested scope; or `get_change_diff` named a root and path that are not a file in the owner's current change set. Nothing was stopped, read, or switched. |
 | `internal_error` | Unexpected failure; message stays generic. |
 
@@ -1761,7 +2047,7 @@ An external change:
 
 `store`, `scope`, `revision`, and `status` match what `get_config` and `get_snapshot` would answer for that store at that moment. There is no `value`, no `writeTarget` or `writeRevision` (an external writer may have touched any layer), and no path; read the store with `get_config` for its content and write targets.
 
-Detection watches the owner files' directories, non-recursively, for an interactive RPC host only: the config home (`profiles.json`, `profile-fallbacks.json`, `models.json`, `persona.json`, `banner.json`, `notifications.json`), the project `.pi/gentle-ai/` directory (`persona.json`), the agent home and its `gentle-ai/` directory (global `subagents.json`, the managed-assets manifest), the session cwd's `.pi/` and `.pi/gentle-ai/` (project `subagents.json` and `models.json`, the `repo` pin), and the Git common dir's `gentle-ai/` (the `local` pin) when the cwd is a resolvable worktree. Only events for those owner file names count. About 250 ms after the last relevant event, every store's revision is recomputed with the same readers `get_config` uses, and an event is emitted only for a store whose revision differs from the last revision this channel reported (a `get_config` answer, a `get_snapshot` projection, a `set_config` answer, or an earlier event). Consequences:
+Detection watches the owner files' directories, non-recursively, for an interactive RPC host only: the config home (`profiles.json`, `profile-fallbacks.json`, `models.json`, `persona.json`, `banner.json`, `notifications.json`), the project `.pi/gentle-ai/` directory (`persona.json`), the agent home and its `gentle-ai/` directory (global `subagents.json`, `mcp.json`, `settings.json`, `claude-bridge.json`, the managed-assets manifest), the session cwd's `.pi/` and `.pi/gentle-ai/` (project `subagents.json`, `mcp.json`, `settings.json`, and `models.json`, the `repo` pin), and the Git common dir's `gentle-ai/` (the `local` pin) when the cwd is a resolvable worktree. Only events for those owner file names count. About 250 ms after the last relevant event, every store's revision is recomputed with the same readers `get_config` uses, and an event is emitted only for a store whose revision differs from the last revision this channel reported (a `get_config` answer, a `get_snapshot` projection, a `set_config` answer, or an earlier event). Consequences:
 
 - a Desktop `set_config` is never echoed: its response records the resulting revision before the owner's own rename wakes the watcher;
 - reformatting a file, rewriting identical content, or undoing a change inside the window emits nothing, because the revision did not move;
@@ -1771,7 +2057,7 @@ Detection watches the owner files' directories, non-recursively, for an interact
 
 A directory that does not exist yet (for example a project without `.pi/`, or a fresh `<git-common-dir>/gentle-ai/`) is watched through its nearest existing ancestor, non-recursively and only for the creation of the next path segment. When that segment appears the ancestor watcher is closed and the next level is watched, until the owner directory itself is; each step recomputes once, so a pin that `/gentle:profiles` writes into a new directory raises exactly one event. A watched directory that is later removed reports its stores (now `missing`) and falls back to the same ancestor watching, so recreating it and writing the store again raises one event.
 
-When a Desktop command binds a different session cwd, the watchers move with it, and the stores whose layers depend on the cwd (`models`, `subagents`, and `persona` project layers, and `pins`) are re-read at that moment: each one whose revision differs from the last one this channel reported is announced with `source: "external"` and becomes the new baseline, so a later unrelated change never carries stale extra events. If a change was detected but its debounce window had not closed when the cwd moved, every store is re-read instead, so that change is reported rather than dropped with the old watchers.
+When a Desktop command binds a different session cwd, the watchers move with it, and the stores whose layers depend on the cwd (`models`, `subagents`, `persona`, `mcp`, and `pi_settings` project layers, and `pins`) are re-read at that moment: each one whose revision differs from the last one this channel reported is announced with `source: "external"` and becomes the new baseline, so a later unrelated change never carries stale extra events. If a change was detected but its debounce window had not closed when the cwd moved, every store is re-read instead, so that change is reported rather than dropped with the old watchers.
 
 This is **best effort**, and `get_snapshot` revisions stay the source of truth. A path with no existing ancestor, an unsupported platform, or an exhausted watcher limit simply produces no external events for that directory; the channel keeps working and never reports an error for it. Watchers are created on `session_start` and are disposed, ancestor watchers included, on session shutdown and on session switch. A client that must not miss a change still compares `get_snapshot` revisions after connecting and after a sequence gap.
 
@@ -1905,7 +2191,7 @@ Carries the session sections whose content changed since the last `session_snaps
   "kind": "event",
   "seq": 5,
   "event": "session_snapshot",
-  "data": { "sections": { "pendingQuestion": { "kind": "prompt", "question": "Pick one", "terminalOnly": true, "…": "…" } } }
+  "data": { "sections": { "pendingQuestion": { "kind": "prompt", "toolCallId": "dialog-1", "question": "Pick one", "terminalOnly": false, "…": "…" } } }
 }
 ```
 
@@ -1938,15 +2224,29 @@ Follows a confirmed `set_review_mode` whose re-read state differs from the state
 
 `mode` is identical to the response's `mode`. `confirmation_required`, a no-op (`changed: false`), an unreadable re-read, and every error emit nothing. A change made in the TUI, in Herdr, or by another process emits nothing on this channel; re-read with `get_review_mode`.
 
+### `telemetry_changed`
+
+Emitted when the telemetry policy changes outside this channel: `gentle-ai telemetry enable` or `disable` in a terminal or another process. `data` is exactly the `get_telemetry` payload, including `toggle` and `locked`.
+
+```json
+{ "event": "telemetry_changed", "data": { "enabled": false, "source": "state", "reason": "disabled", "toggle": "off", "locked": false } }
+```
+
+- It comes from a debounced (250 ms) watcher on gentle-ai's state directory: `GENTLE_AI_HOME` when it is an absolute path, otherwise `~/.gentle-ai` (the same rule as gentle-ai's `internal/state/home.go`; a relative value is ignored, as gentle-ai rejects it). The bundled install's own prefix applies, as for every gentle-ai run here. It is filtered to `telemetry.json`. After each window the watcher re-reads `telemetry policy --json` only, never `status`.
+- It fires only when the re-read payload differs from the last one this channel gave the Desktop (a `get_telemetry`, a `set_telemetry`, or an earlier event). So the Desktop's own `set_telemetry` is never echoed, and gentle-ai's own rewrites that leave the policy unchanged (a heartbeat timestamp) emit nothing. Until the Desktop has called `get_telemetry` or `set_telemetry` in this session there is no baseline, so a first event may carry an unchanged payload: treat `telemetry_changed` as "re-render from this payload", not as proof of a change.
+- A fresh install with no state directory yet is watched through its nearest existing parent, and the event fires once gentle-ai creates it. A failed re-read emits nothing; no policy is invented.
+- The watcher is torn down at session shutdown, reload, or switch, with its pending window. A change to an environment lock (`DO_NOT_TRACK`, `GENTLE_AI_TELEMETRY`, `CI`) is not a file change and is seen on the next read.
+- If the directory cannot be watched, the event is not advertised in `capabilities`.
+
 ## Configuration limits
 
-- **One reader and one writer per store.** Each `get_config` answer and each `set_config` write comes from the module that already owns that file (`agent-profiles.ts`, `model-routing-authority.ts`, `model-fallback-store.ts`, `agents-config.ts`, `agent-profile-pin.ts`, `agent-assets.ts`, `persona-config.ts`, `banner-config.ts`, `notification-policy.ts`). There is no second store, no cached copy, no parallel parser, no shadow precedence, and no re-implemented invariant: the merge rules are the owner's own (`readSavedModelConfig`, `parseAgentsConfig`, `evaluateProfilePin`) and the writes are the owner's validated atomic writers (`writeProfilesFileSync`, `writeFallbacksFile`, `writeProfilePinSync`).
+- **One reader and one writer per store.** Each `get_config` answer and each `set_config` write comes from the module that already owns that file (`agent-profiles.ts`, `model-routing-authority.ts`, `model-fallback-store.ts`, `agents-config.ts`, `agent-profile-pin.ts`, `agent-assets.ts`, `persona-config.ts`, `banner-config.ts`, `notification-policy.ts`, Pi's `SettingsManager` through `pi-settings.ts`, `claude-bridge-config.ts`). The one exception is `mcp-config.ts`: Pi does not export its `mcp.json` loader, so this module is a parallel reader that re-implements Pi's resolution and per-entry validation (layering, trust gate, overrides, field and OAuth checks, and the transport Pi connects with). `tests/desktop-rpc-config-mcp-fidelity.test.ts` runs Pi's real `loadMcpConfig` and transport factory on the same fixtures and fails when the two disagree, so a Pi update that changes the rules is caught by the suite. For every other store there is no second store, no cached copy, no parallel parser, no shadow precedence, and no re-implemented invariant: the merge rules are the owner's own (`readSavedModelConfig`, `parseAgentsConfig`, `evaluateProfilePin`) and the writes are the owner's validated atomic writers (`writeProfilesFileSync`, `writeFallbacksFile`, `writeProfilePinSync`).
 - **Settings stores.** `persona` takes `{ "mode": "gentleman" | "neutral" }` and writes like `/gentle:persona`: the global file, plus the project file only when it already exists, so a project override never silently outranks the change (its `writeRevision` covers both layers, and a project file is never created). `banner` takes exactly `{ showRose, showTextLogo, color }`. `notifications` takes the settings as read: an event may keep the `"file"` marker only where its current sound is a file, which keeps that file; a new `file:` path is `invalid_data`, because the Desktop never sees one. All three write atomically, and none waits for a profile apply (`profile_apply_busy` applies only to the profile stores). Telemetry and the Pi theme are not config stores here: telemetry is a consent switch, and Pi persists its theme through an asynchronous settings queue and exports no list of installed themes to validate against.
-- **Bounded write surface.** `set_config` exists only for `profiles`, `profile_fallbacks`, `pins`, and the settings stores above, and only as a whole-store replacement, one explicitly selected pin layer, or the explicit clear of one pin layer (`profile: null`). There is no generic physical-file target, no patch operation, no setter for `models`, `subagents`, or `managed_assets`, no way to clear both layers in one request, and no profile application or materialization: a profile write stores the definition, it does not apply it, and nothing else is rewritten as a side effect.
-- **Read-only rationale.** `models` and `subagents` are derived: the owners write them when a profile is applied or a route is materialized, so a Desktop write would fight that writer and leave the runtime and the store disagreeing. `managed_assets` is the installer's ownership manifest with hashes it verifies on install, so a client write would silently disable ownership checks. Only the stores whose owners accept validated writes report `readOnly: false`, and that flag describes the store's owner capability, which now matches this slice's write surface.
+- **Bounded write surface.** `set_config` exists only for `profiles`, `profile_fallbacks`, `pins`, and the settings stores above, and only as a whole-store replacement, one explicitly selected pin layer, or the explicit clear of one pin layer (`profile: null`). There is no generic physical-file target, no patch operation, no setter for `models`, `subagents`, `managed_assets`, `mcp`, `pi_settings`, or `claude_bridge`, no way to clear both layers in one request, and no profile application or materialization: a profile write stores the definition, it does not apply it, and nothing else is rewritten as a side effect.
+- **Read-only rationale.** `models` and `subagents` are derived: the owners write them when a profile is applied or a route is materialized, so a Desktop write would fight that writer and leave the runtime and the store disagreeing. `managed_assets` is the installer's ownership manifest with hashes it verifies on install, so a client write would silently disable ownership checks. `mcp`, `pi_settings`, and `claude_bridge` are display projections of files Pi and a third-party package own (and `mcp.json` and `settings.json` can hold credentials this channel never returns), so they stay read-only; settings changes go through `apply_profile` and Pi's own editors. Only the stores whose owners accept validated writes report `readOnly: false`, and that flag describes the store's owner capability, which now matches this slice's write surface.
 - **No-op means no write.** Sending the content a store already holds, or clearing a pin layer that has no file, is answered with `changed: false`, no rewrite, no mtime churn, no removal, and no event, so a client can safely reconcile by re-sending what it read.
 - **Per-process guard, not a transaction.** The `expectedRevision` check and the owner's atomic rename happen in one synchronous step, so concurrent Desktop requests in one process cannot both commit from the same revision. Across processes there is no lock: another `pi` process, `/gentle:profiles`, or the installer can write between the check and the rename, and this contract cannot detect that. Treat `expectedRevision` as conflict detection, not as mutual exclusion.
-- **No paths, no secrets.** Physical paths are rejected as request input and never appear in a response, an event, or an error message. Content is limited to what these stores hold: profile names, routing entries, fallback chains, pin names, layer statuses, and asset ownership keys and hashes. `managed_assets` is additionally filtered to ownership-shaped entries — a relative asset path below the agent home plus a 64-hex sha256 digest — so an absolute path, a traversal segment, or an arbitrary string in the manifest is omitted rather than echoed. No credential, token, auth file, provider error, or conversation content is read or returned.
+- **No paths, no secrets.** Physical paths are rejected as request input and never appear in a response, an event, or an error message. Content is limited to what these stores hold: profile names, routing entries, fallback chains, pin names, layer statuses, asset ownership keys and hashes, MCP server names with their transport and enabled flag, the default model and thinking level, enabled model patterns, extension names, and the bridge plan. `managed_assets` is additionally filtered to ownership-shaped entries — a relative asset path below the agent home plus a 64-hex sha256 digest — so an absolute path, a traversal segment, or an arbitrary string in the manifest is omitted rather than echoed. `mcp.json`, `settings.json`, and `claude-bridge.json` can hold env values, headers, tokens, commands, and paths: they are read to build the projection, but only the fields listed for each store are returned, and the `mcp`, `pi_settings`, and `claude_bridge` revisions digest only the returned value, so a hidden field never reaches the wire, not even as a digest. No auth file, provider error, or conversation content is read or returned.
 - **Truthful normalization.** Content is what the owner's normalizer produced. Entries an owner drops (an unsafe agent key, an unknown thinking level, a stale `active` marker) are absent from `value`; if everything was dropped, the store reads `ok` with an empty map rather than being reported as `invalid`. A file the owner cannot parse at all reads `invalid`. A **write** may not rely on that leniency: data the normalizer would drop is rejected as `invalid_data`, so a Desktop write can never delete content it does not understand.
 - **Best-effort external events.** A change made by another `pi` process, by `/gentle:profiles`, by an editor, or by the installer produces a debounced `config_changed` with `source: "external"` when the owner directory can be watched and the store's revision really moved (see [`config_changed`](#config_changed)). When a watcher cannot be created, nothing is pushed for that directory and the change becomes visible on the next read. There is no polling and no cached copy: the watcher only decides when to recompute revisions with the owner readers.
 - **This slice does not implement** permission changes beyond the existing slice, subscription usage beyond the read/refresh contract below, subagents beyond the list/cancel/thread-read contract below, music, profile application, store materialization, or any Gentle Desktop client change.
@@ -2015,10 +2315,10 @@ Follows a confirmed `set_review_mode` whose re-read state differs from the state
 ## Profiles limits
 
 - **One owner, no second apply.** `apply_profile` reaches the `/gentle:profiles` owner in `extensions/gentle-ai.ts` through a defensive, versioned owner-service adapter, like the usage and design seams. The owner runs the screen's own **Use in this session** and **Make default** actions with a UI that records notices and answers confirmations only with a matching token. It never opens a dialog in Pi.
-- **Apply, binding, and clear.** `apply_profile` and its `profile_applied` event, plus `get_profile_binding`, `clear_profile_binding`, and `profile_binding_changed`. Creating, editing, or deleting profiles stays `set_config` on the `profiles` store; pins, including publishing a profile to the repository, stay `set_config` on `pins`.
+- **Apply, save, binding, and clear.** `apply_profile` (with or without a `draft`) and its `profile_applied` event, `save_profile`, plus `get_profile_binding`, `clear_profile_binding`, and `profile_binding_changed`. `save_profile` and a draft run the screen's own Save, Save and make default, Make the saved version default, and Use with unsaved edits, with the same per-profile check against `base`; there is no second save rule. Creating, renaming, or deleting profiles and whole-store edits stay `set_config` on the `profiles` store; pins, including publishing a profile to the repository, stay `set_config` on `pins`.
 - **One rule for the binding.** `get_profile_binding` and the event read `resolveSessionProfile`, the rule launches use, so they never disagree with a launch. The event follows the in-process binding store; a binding changed by another Pi process is not observed.
 - **Confirmation is Desktop's job.** The token binds an apply to the title and message that were shown and to the exact saved profile; it is not a proof that a person saw them.
-- **Truthful absence.** When the owning extension is not loaded, `apply_profile` answers `profiles_unavailable` rather than inventing an outcome.
+- **Truthful absence.** When the owning extension is not loaded, `apply_profile` and `save_profile` answer `profiles_unavailable` rather than inventing an outcome.
 
 ## Session limits
 
@@ -2054,7 +2354,7 @@ Follows a confirmed `set_review_mode` whose re-read state differs from the state
 
 - **One owner, no second adapter.** `get_review_mode` and `set_review_mode` reach the `/gentle:review-mode` owner in `extensions/gentle-ai.ts` through a defensive, versioned owner-service adapter, like the profiles seam. Every read and write is that owner's `executeReviewMode` call over the native review CLI adapter, so status-cache invalidation and pending-consent cleanup on a disable are the TUI's own. The Desktop side never spawns `gentle-ai` and keeps no copy of the switch.
 - **Fail closed.** A read is bounded by the same timeout as the RDD status line (`GENTLE_PI_RDD_STATUS_TIMEOUT_MS`, 3 seconds by default) and a write by 10 seconds. A failed, timed-out, or unrecognized read is `unknown`, never a guess. A native failure is classified as unavailable (`gentle-ai` missing or the command unsupported), unknown, or failed; its message, exit detail, and paths never cross.
-- **User-owned switch.** This slice never changes the switch on its own: only a confirmed `set_review_mode` writes, and subagent children never answer the seam. Review start, skip, and candidate consent stay terminal-only.
+- **User-owned switch.** This slice never changes the switch on its own: only a confirmed `set_review_mode` writes, and subagent children never answer the seam. With the switch on, due reviews run without asking; there is no review question to answer.
 - **Token binds, it does not authenticate.** The confirmation token binds a change to the request and the exact state and text that were shown, so a stale or mismatched token never writes. It is not a secret: anyone who can write Pi's RPC stdin can read it and send it back.
 - **Desktop-only gate.** The single-flight gate serializes `set_review_mode` requests from Desktop in one Pi process. It does not gate the terminal `/gentle:review-mode` command, Herdr, or another process; a change from one of those between the two calls makes the token stale, and the second call asks again.
 - **A reset never writes late.** When the session is replaced or shut down while a confirmed `set_review_mode` is still discovering the owner or reading the current state, the write is not attempted and no event is emitted. That request gets no answer, because the router drops outcomes for a superseded session. A client that got no answer re-reads with `get_review_mode` and asks again.
@@ -2108,6 +2408,33 @@ Follows a confirmed `set_review_mode` whose re-read state differs from the state
 - **Offline reload.** `reload_credentials` never allows the network, so it does not fetch model catalogs.
 - **No event.** Ask again, or call `reload_credentials`, after a change elsewhere.
 
+## Telemetry limits
+
+- **gentle-ai owns telemetry.** The state file, the first-run notice and `notice_shown` belong to gentle-ai (Gentleman-Programming/gentle-ai#5770). The Desktop only runs `telemetry enable`, `disable` and `policy`, and never marks the notice as shown.
+- **Policy-only reads.** Reads use `telemetry policy --json`, never `telemetry status`, which creates the state file as a side effect.
+- **Discarded write output.** `enable --json` and `disable --json` print `install_id` and `endpoint`; `set_telemetry` throws that output away and answers the re-read policy.
+- **One derivation.** `toggle` and `locked` come from the table in `get_telemetry`, computed in one function, never from `source` alone.
+- **Typed errors only for real failures.** A missing state file is the answer `unset`, not an error; an unreadable or uncovered policy is an error, never a fabricated one.
+- **Bounded.** One 5 second deadline per gentle-ai run, as `/gentle:telemetry`.
+- **Allowlisted policy.** Only `enabled`, `source` and `reason` are forwarded from `policy --json`, plus the derived `toggle` and `locked`.
+- **Failed re-read after a write.** If `enable`/`disable` succeeds but the re-read of `policy --json` fails, `set_telemetry` answers the typed error and the baseline stays the last answered payload. The event fires when the write's own debounce window settles, usually right after the failed `set_telemetry`, and carries the real state. That is intended: the Desktop never received the new state, so that event is not an echo of an answer it holds.
+- **In-flight requests across a session reset.** A `get_telemetry` or `set_telemetry` still in flight when the session resets (session switch or reload) is answered to its caller, but its result does not become the new session's baseline. If the new session read the state before an in-flight write landed, one `telemetry_changed` carrying the real state follows the write.
+- **Event only when wired.** `telemetry_changed` is advertised only while its state-directory watcher is open. A watcher that closes itself on a runtime error (Windows can report a deleted `~/.gentle-ai` this way) is re-armed on the directory, or its nearest existing ancestor, up to 3 consecutive times with no event between; a re-arm that cannot open leaves the event unwired. A change to an environment variable is not a file change and is seen on the next read.
+
+## Provider sign-in outside the channel
+
+A host that signs in with its own Pi `ModelRuntime` (the desktop app's sign-in helper) loads no extensions, so it does not see the providers gentle-pi registers, such as NaN. The package publishes them as `runtime/provider-configs.mjs`:
+
+```js
+import { getProviderConfigs } from "<gentle-pi>/runtime/provider-configs.mjs";
+for (const provider of getProviderConfigs()) runtime.registerNativeProvider(provider);
+```
+
+- **Same providers as the session.** Each entry is the provider the extension registers, with its own `login()`, so `runtime.login()` stores the result in `auth.json` exactly as `/login` does.
+- **No credential on the channel.** The secret goes from the host's prompt to Pi's runtime; nothing crosses Desktop RPC.
+- **gentle-pi's providers only.** Third-party extension providers are not included.
+- **Works across Pi versions without failing at import.** `runtime/nan-provider.mjs` loads Pi's stable per-API subpath (`@earendil-works/pi-ai/api/openai-completions.lazy`) on the first stream, and falls back to the `compat` entrypoint when that subpath is missing or unexported on an older Pi, and also when Pi 1.8.0's extension loader resolves it through its CommonJS alias view and fails with `MODULE_NOT_FOUND` — preferring the stable surface without dropping older hosts, and never registering every built-in API in the host's registry. Any other resolution error still fails the stream. Neither load happens at module import, and the open `*` peer range stays as policy.
+
 ## Verification
 
 ```sh
@@ -2149,7 +2476,7 @@ The session tests load the real desktop RPC and feed extensions on one fake Pi w
 
 The changes tests load the real `gentleShell` owner and this extension together over temporary Git repositories (real `git`; a wrapped runner only to force a failure). They cover the opaque root id and directory-name label with no absolute path anywhere on the wire, root-relative paths and statuses, the 200-file cap, `get_change_diff` answering byte-for-byte what the panel's `loadFileDiff` answers for tracked and untracked files (including `/dev/null` on Windows), the 256 KiB cut on a line boundary and the head of a diff past the panel's 1 MiB bound, `not_found` for an unknown root, a root's absolute path or label in place of its id, a clean tracked file and `.git/config` that exist on disk, a missing file, `..` traversal, absolute paths, `./`, backslash, case, and trailing-space aliases, and a file behind a directory link (a junction on Windows), `invalid_request` for wrong shapes with no Git run, `changes_unavailable` without an owner, without a repository, and when Git status or the diff fails (with no Git output on the wire), one response line and no event per read, that the owner answers discovery only for its own live session, that a repository textconv driver never runs for `get_change_diff` while the panel's default call still honors it, that a junction to `.git` inside the root is refused, odd Windows path forms (`file.ts.`, `::$DATA`, short names, `\\?\` and UNC prefixes, trailing `/`), a stale root id from a previous session, and directories swapped to junctions after listing. `tests/change-diff.test.ts` proves the panel's `loadFileDiff` export is the shared lib function and keeps its arguments, bound notice, and failure behavior on real Git.
 
-The profiles tests use a fake owner service only: they cover param validation, owner absence (`profiles_unavailable`), the result shapes, the `profile_applied` event only after `applied`, and that the token changes with the mode, name, title, message, and profile content. The owner itself is covered in `tests/gentle-ai.test.ts`, which drives the real screen actions in a temporary config home: a default apply asks the screen's diff and writes nothing without its token, a wrong or stale token asks again and writes nothing, an unknown profile writes nothing, a session apply binds without writing shared state, and only one apply runs at a time.
+The profiles bridge tests use a fake owner service: they cover param validation, owner absence (`profiles_unavailable`), the result shapes, the `profile_applied` event only after `applied`, and that the token changes with the mode, name, title, message, and profile content. The owner itself is covered in `tests/gentle-ai.test.ts`, which drives the real screen actions in a temporary config home: a default apply asks the screen's diff and writes nothing without its token, a wrong or stale token asks again and writes nothing, an unknown profile writes nothing, a session apply binds without writing shared state, and only one apply runs at a time. `tests/desktop-rpc-profiles.test.ts` also drives the real owner through the bridge for drafts and `save_profile`: a request without `draft` keeps its token and results, a session draft binds a snapshot and writes nothing (a workflow toggle is saved, checked against `base`), Save and make default and Make the saved version default write what they name, a stale `base` writes nothing, a pin keeps the apply repo-scoped, a save keeps other profiles, and a save of the default offers and runs the routing refresh.
 
 The review tests use a fake owner service and a fake native review adapter only; they never run `gentle-ai`, so nothing on the machine is toggled. They cover the wire projection of every source and scope, fail-closed `unknown` on a failed, timed-out, malformed, or throwing read, `review_unavailable` for a missing owner, host, adapter, or unsupported command, strict params rejected before discovery, the first call writing nothing, a matching token writing then re-reading, wrong and stale tokens asking again with a fresh token, the process-wide single-flight gate, clone enable under a global off (dialog text and a `changed: false` no-op), a scope-only change emitting the event, failed writes emitting nothing and carrying no CLI detail, the response-before-event order over the transport, and the versioned adapter discovery. They also load the real `extensions/gentle-ai.ts` owner over a fake adapter to prove the STATUS, write-with-scope, re-read call sequence, the error classification, the bounded read, and that a subagent child never answers.
 

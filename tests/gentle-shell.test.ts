@@ -13,11 +13,14 @@ import { bindSessionProfile, clearSessionProfileBinding, resetSessionProfileBind
 import { createVimEditorAdapter, isAuditedPiEditorVersion } from "../lib/vim-editor-adapter.ts";
 import { readFrozenInheritedProfile, resetFrozenInheritedProfilesForTesting } from "../lib/session-profile-freeze.ts";
 
+isolateProcessConfigHome();
+
 // Fixture sessions share ids across tests; the inherited-profile freeze is
 // process state keyed by session id (gentle-shell#1064 slice 3b-ii).
 afterEach(() => resetFrozenInheritedProfilesForTesting());
 import { buildCommandPaletteGroups } from "../lib/command-palette-catalog.ts";
 import { CHANGE_STATUS, DIFF_MAX_BYTES, DIFF_MAX_LINES, DIFF_TOO_LARGE } from "../lib/shell-changes.ts";
+import { isolateProcessConfigHome } from "./isolated-config-home.ts";
 import { sidebarPart, sidebarState, type SidebarRail } from "../lib/shell-sidebar.ts";
 import { installSidebar } from "../lib/shell-sidebar-layout.ts";
 import { renderTodoCard } from "../lib/shell-todo.ts";
@@ -7148,6 +7151,30 @@ test("an open session keeps its frozen profile in the status and Usage scope whe
 	} finally {
 		component.dispose();
 	}
+});
+
+// gentle-shell#1064 A4: the display half of S5. A later process resumes the
+// recorded session with no in-memory freeze; the only thing carried over is the
+// startup record (origin global, as openAt leaves it). The header must show the
+// recorded profile, not the live default that changed after the start.
+test("a resumed session shows its startup record's profile in the status header", (t) => {
+	const home = mkdtempSync(join(tmpdir(), "shell-resumed-"));
+	t.after(() => rmSync(home, { recursive: true, force: true }));
+	writeProfilesStore(home, { team: {}, later: {} }, "team");
+	resetSessionProfileBindingsForTesting();
+	t.after(() => {
+		resetSessionProfileBindingsForTesting();
+	});
+	// What a resume leaves in the later process: the record's binding with its
+	// startup origin, and nothing frozen in memory.
+	bindSessionProfile("shell-resumed", "team", {}, { origin: "global" });
+	const reader = createActiveProfileReader({ GENTLE_PI_CONFIG_HOME: home });
+	reader.bind(home, () => ({ root: home, commonDir: home }), "shell-resumed");
+	assert.equal(reader(), "team", "the header shows the recorded profile under its global spelling");
+	// The shared default moves after the session started; the label does not.
+	writeProfilesStore(home, { team: {}, later: {} }, "later");
+	assert.equal(reader.refresh(), false, "the resumed label does not move with the live default");
+	assert.equal(reader(), "team");
 });
 
 test("active profile reader: a bound session shows its frozen profile, and follow shows the live default", (t) => {

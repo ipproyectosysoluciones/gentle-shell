@@ -5,7 +5,7 @@ import { clampThinkingLevel, createModels, getSupportedThinkingLevels, InMemoryC
 import type { Provider } from "@earendil-works/pi-ai";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import nanProviderExtension from "../extensions/nan-provider.ts";
-import { createNanProviderConfig as createNativeProvider, isNanAdaptiveReasoningModel, NAN_ADAPTIVE_REASONING_MODEL_IDS, NAN_PROVIDER_BASE_URL, NAN_PROVIDER_ID } from "../lib/nan-provider.ts";
+import { createNanProviderConfig as createNativeProvider, isNanAdaptiveReasoningModel, NAN_ADAPTIVE_REASONING_MODEL_IDS, NAN_PROVIDER_BASE_URL, NAN_PROVIDER_ID, shouldFallbackToCompatCompletionsApi } from "../lib/nan-provider.ts";
 
 // Keep catalog assertions independent of the native refresh's void return contract.
 function createNanProviderConfig(options: Parameters<typeof createNativeProvider>[0] = {}) {
@@ -22,8 +22,10 @@ function createNanProviderConfig(options: Parameters<typeof createNativeProvider
 
 const DOCUMENTED_CHAT_IDS = [
 	"glm5.3", "deepseek-v4-flash", "glm5.3-flash", "qwen3.8-flash",
-	"mimo-v2.6-flash", "gemma4", "qwen3.6",
-	"kimi-k3.1-pro", "qwen3.8-max", "deepseek-v4-pro", "hy4",
+	"mimo-v2.6-flash", "hy4-flash", "kimi-k3.1-pro",
+	"qwen3.8-max", "qwen4-max", "deepseek-v4-pro", "hy4", "qwen4-35b-a3b",
+	"gemma4", "qwen3.6", "glm5.4", "claude-haiku-5-5", "claude-sonnet-5-5",
+	"claude-opus-5-5",
 ];
 
 // Pi 1.5 derives the compat and thinking-map types through pi-schema's Static, which
@@ -191,7 +193,7 @@ test("offline and already-aborted refreshes invalidate keys without publication"
 	}
 });
 
-test("initial catalog contains all eleven documented chat models with configured output caps", () => {
+test("initial catalog contains all eighteen documented chat models with configured output caps", () => {
 	const models = createNanProviderConfig().models;
 	assert.deepEqual(models.map((model) => model.id), DOCUMENTED_CHAT_IDS);
 	const model = models.find((model) => model.id === "deepseek-v4-flash");
@@ -200,7 +202,7 @@ test("initial catalog contains all eleven documented chat models with configured
 	assert.equal(model?.reasoning, true);
 	assert.deepEqual(model?.input, ["text", "image"]);
 	assert.equal(model?.contextWindow, 1_000_000);
-	assert.equal(models.length, 11);
+	assert.equal(models.length, 18);
 	assert.equal(model?.maxTokens, 393_216);
 	assert.deepEqual(model?.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 });
@@ -240,12 +242,16 @@ test("DeepSeek compat is isolated across snapshots, providers, and live refreshe
 	}
 });
 
+const providerComplete: typeof completeSimple = (model, context, options) =>
+	createNativeProvider().streamSimple(model as never, context as never, options as never).result() as never;
+
 const ALL_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type Effort = (typeof ALL_EFFORTS)[number];
 
 async function chatPayload(model: ReturnType<ReturnType<typeof createNativeProvider>["getModels"]>[number], reasoning?: Effort) {
 	let body: Record<string, unknown> | undefined;
-	const result = await completeSimple(model, { messages: [{ role: "user", content: "offline probe", timestamp: 0 }] }, {
+	// The provider's own stream, as the host calls it, so provider payload handling is covered.
+	const result = await providerComplete(model, { messages: [{ role: "user", content: "offline probe", timestamp: 0 }] }, {
 		// Pi's simple stream represents the model's off level by omitting reasoning.
 		apiKey: "synthetic-key", reasoning: reasoning === "off" ? undefined : reasoning,
 		fetch: async (input, init) => {
@@ -262,19 +268,23 @@ async function chatPayload(model: ReturnType<ReturnType<typeof createNativeProvi
 }
 
 // Assert the public Pi level list and actual OpenAI-compatible wire payload, not
-// just the map: ordinary levels pass through, while off and MiMo use aliases.
+// just the map: ordinary levels pass through, while off, MiMo, Claude and GLM 5.4 use aliases.
 for (const id of DOCUMENTED_CHAT_IDS) {
 	test(`${id} exposes and serializes NaN's accepted reasoning efforts`, async () => {
 		const model = createNativeProvider().getModels().find((candidate) => candidate.id === id);
 		assert.ok(model);
-		const glm = id === "glm5.3" || id === "glm5.3-flash";
-		const mimo = id === "mimo-v2.6-flash";
+		const glm54 = id === "glm5.4";
+		const glm = id === "glm5.3" || id === "glm5.3-flash" || glm54;
+		const aliased = id === "mimo-v2.6-flash" || id.startsWith("claude-");
 		const supported = glm ? ALL_EFFORTS.slice(1) : [...ALL_EFFORTS];
 		assert.deepEqual(getSupportedThinkingLevels(model), supported);
 		if (glm) assert.equal(clampThinkingLevel(model, "off"), "minimal");
 		for (const effort of supported) {
 			const body = await chatPayload(model, effort);
-			const expected = effort === "off" ? "none" : mimo && effort === "minimal" ? "low" : mimo && effort === "xhigh" ? "max" : effort;
+			const glm54Aliases: Record<string, string> = { minimal: "low", medium: "high", xhigh: "max" };
+			const expected = effort === "off" ? "none"
+				: glm54 ? glm54Aliases[effort] ?? effort
+				: aliased && effort === "minimal" ? "low" : aliased && effort === "xhigh" ? "max" : effort;
 			assert.equal(body.model, id);
 			assert.equal(body.reasoning_effort, expected, `${id} ${effort}`);
 			assert.equal(Object.hasOwn(body, "thinking"), false, `${id} ${effort} must use reasoning_effort`);
@@ -284,11 +294,98 @@ for (const id of DOCUMENTED_CHAT_IDS) {
 			// safety reserve and this probe's 4 estimated tokens. Only Kimi K3.1 Pro
 			// (Max answer 1M == context window) hits that clamp: 1,000,000 - 4,100.
 			const expectedCap = model.maxTokens >= model.contextWindow ? 995_900 : model.maxTokens;
+			if (glm54) {
+				// NaN rejects GLM 5.4 requests carrying either output limit field with HTTP 400 (#3925).
+				assert.equal(Object.hasOwn(body, "max_completion_tokens"), false, `${id} ${effort} output cap`);
+				assert.equal(Object.hasOwn(body, "max_tokens"), false, `${id} ${effort} alternate cap`);
+				assert.equal(model.maxTokens, 131_072, `${id} keeps its catalog budget`);
+				continue;
+			}
 			assert.equal(body[capField], expectedCap, `${id} ${effort} output cap`);
 			assert.equal(Object.hasOwn(body, otherField), false, `${id} ${effort} alternate cap`);
 		}
 	});
 }
+
+test("glm5.4 hands a caller payload hook the uncapped body and keeps the rest of the request", async () => {
+	const model = createNativeProvider().getModels().find((candidate) => candidate.id === "glm5.4");
+	assert.ok(model);
+	let seen: Record<string, unknown> | undefined;
+	let sent: Record<string, unknown> | undefined;
+	const result = await providerComplete(model, {
+		messages: [
+			{ role: "system", content: "system probe", timestamp: 0, toolsAdded: [{
+				name: "read", description: "read a file", parameters: { type: "object", properties: {} },
+			}] } as never,
+			{ role: "user", content: "hola", timestamp: 0 },
+		],
+	}, {
+		apiKey: "synthetic-key", reasoning: "high",
+		onPayload: async (payload) => { seen = payload as Record<string, unknown>; return undefined; },
+		fetch: async (_input, init) => {
+			sent = JSON.parse(String(init?.body));
+			return new Response('data: {"id":"offline","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+				headers: { "content-type": "text/event-stream" },
+			});
+		},
+	});
+	assert.equal(result.stopReason, "stop");
+	assert.ok(seen && sent);
+	assert.deepEqual(sent, JSON.parse(JSON.stringify(seen)));
+	for (const body of [seen, sent]) {
+		assert.equal(Object.hasOwn(body, "max_completion_tokens"), false);
+		assert.equal(Object.hasOwn(body, "max_tokens"), false);
+		assert.equal(body.reasoning_effort, "high");
+		assert.equal((body.tools as unknown[]).length, 1);
+		assert.equal((body.messages as unknown[]).length, 2);
+	}
+});
+
+test("glm5.4 forwards a caller hook's replacement body without the output limit", async () => {
+	const model = createNativeProvider().getModels().find((candidate) => candidate.id === "glm5.4");
+	assert.ok(model);
+	let sent: Record<string, unknown> | undefined;
+	const result = await providerComplete(model, { messages: [{ role: "user", content: "hola", timestamp: 0 }] }, {
+		apiKey: "synthetic-key", reasoning: "low",
+		onPayload: async (payload) => ({ ...(payload as Record<string, unknown>), marker: 1 }),
+		fetch: async (_input, init) => {
+			sent = JSON.parse(String(init?.body));
+			return new Response('data: {"id":"offline","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+				headers: { "content-type": "text/event-stream" },
+			});
+		},
+	});
+	assert.equal(result.stopReason, "stop");
+	assert.ok(sent);
+	assert.equal(sent.marker, 1);
+	assert.equal(sent.reasoning_effort, "low");
+	assert.equal(Object.hasOwn(sent, "max_completion_tokens"), false);
+	assert.equal(Object.hasOwn(sent, "max_tokens"), false);
+});
+
+test("the raw stream path omits only GLM 5.4's output limit", async () => {
+	const expected: Record<string, [string | undefined, number | undefined]> = {
+		"glm5.4": [undefined, undefined], "glm5.3": ["max_completion_tokens", 1000], "deepseek-v4-flash": ["max_tokens", 1000],
+	};
+	for (const [id, [field, value]] of Object.entries(expected)) {
+		const provider = createNativeProvider();
+		const model = provider.getModels().find((candidate) => candidate.id === id)!;
+		let sent: Record<string, unknown> | undefined;
+		await provider.stream(model as never, { messages: [{ role: "user", content: "hola", timestamp: 0 }] } as never, {
+			apiKey: "synthetic-key", maxTokens: 1000,
+			fetch: async (_input: unknown, init?: RequestInit) => {
+				sent = JSON.parse(String(init?.body));
+				return new Response('data: {"id":"offline","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+					headers: { "content-type": "text/event-stream" },
+				});
+			},
+		} as never).result();
+		assert.ok(sent, id);
+		for (const name of ["max_completion_tokens", "max_tokens"]) {
+			assert.equal(sent[name], name === field ? value : undefined, `${id} ${name}`);
+		}
+	}
+});
 
 test("Hy4 forwards explicit effort; Pi's off mapping does not invent its server default", async () => {
 	const model = createNativeProvider().getModels().find((candidate) => candidate.id === "hy4");
@@ -340,7 +437,7 @@ test("catalog snapshots cannot mutate the offline baseline or another provider",
 	snapshot.pop();
 	const fresh = provider.getModels();
 	assert.deepEqual(fresh.map((model) => model.id), DOCUMENTED_CHAT_IDS);
-	assert.deepEqual(fresh[0].input, ["text", "image"]);
+	assert.deepEqual(fresh[0].input, ["text"]);
 	assert.equal(fresh[0].cost.input, 0);
 	assert.deepEqual(createNativeProvider().getModels(), fresh);
 	await provider.refreshModels!({
@@ -372,7 +469,7 @@ test("live discovery uses the key-scoped endpoint and replaces the fallback with
 	const known = models?.[0];
 	assert.equal(known?.api, "openai-completions");
 	assert.equal(known?.reasoning, true);
-	assert.deepEqual(known?.input, ["text", "image"]);
+	assert.deepEqual(known?.input, ["text"]);
 	assert.equal(known?.contextWindow, 1_000_000);
 	assert.equal(known?.maxTokens, 32_768);
 	assert.deepEqual(known?.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -380,17 +477,24 @@ test("live discovery uses the key-scoped endpoint and replaces the fallback with
 
 test("known chat models retain documented capabilities without advertising audio", async () => {
 	const expected = [
-		["glm5.3", 1_000_000, ["text", "image"], 32_768],
+		["glm5.3", 1_000_000, ["text"], 32_768],
 		["deepseek-v4-flash", 1_000_000, ["text", "image"], 393_216],
 		["glm5.3-flash", 1_000_000, ["text", "image"], 131_072],
 		["qwen3.8-flash", 1_048_576, ["text", "image"], 131_000],
 		["mimo-v2.6-flash", 1_000_000, ["text", "image"], 32_768],
-		["gemma4", 262_000, ["text", "image"], 65_536],
-		["qwen3.6", 262_000, ["text", "image"], 65_536],
+		["hy4-flash", 1_000_000, ["text", "image"], 64_000],
 		["kimi-k3.1-pro", 1_000_000, ["text", "image"], 1_000_000],
 		["qwen3.8-max", 1_000_000, ["text", "image"], 131_000],
+		["qwen4-max", 1_000_000, ["text", "image"], 131_000],
 		["deepseek-v4-pro", 1_000_000, ["text"], 393_000],
 		["hy4", 1_000_000, ["text", "image"], 64_000],
+		["qwen4-35b-a3b", 262_000, ["text", "image"], 65_536],
+		["gemma4", 262_000, ["text", "image"], 65_536],
+		["qwen3.6", 262_000, ["text", "image"], 65_536],
+		["glm5.4", 1_048_576, ["text", "image"], 131_072],
+		["claude-haiku-5-5", 1_000_000, ["text", "image"], 128_000],
+		["claude-sonnet-5-5", 1_000_000, ["text", "image"], 128_000],
+		["claude-opus-5-5", 1_000_000, ["text", "image"], 128_000],
 	] as const;
 	const config = createNanProviderConfig({
 		fetchImpl: async () => jsonResponse({ data: expected.map(([id]) => ({ id })) }),
@@ -564,9 +668,37 @@ test("NaN effort levels per model follow the reasoning contract", () => {
 	const glm = "minimal,low,medium,high,xhigh,max";
 	assert.deepEqual(levels, {
 		"glm5.3": glm, "glm5.3-flash": glm,
-		"deepseek-v4-flash": full, "qwen3.8-flash": full, "mimo-v2.6-flash": full, gemma4: full, "qwen3.6": full,
-		"kimi-k3.1-pro": full, "qwen3.8-max": full, "deepseek-v4-pro": full, hy4: full,
+		"deepseek-v4-flash": full, "qwen3.8-flash": full, "mimo-v2.6-flash": full, "hy4-flash": full,
+		"kimi-k3.1-pro": full, "qwen3.8-max": full, "qwen4-max": full, "deepseek-v4-pro": full, hy4: full,
+		"qwen4-35b-a3b": full, gemma4: full, "qwen3.6": full, "glm5.4": glm,
+		"claude-haiku-5-5": full, "claude-sonnet-5-5": full, "claude-opus-5-5": full,
 	});
-	const mimo = models.find((model) => model.id === "mimo-v2.6-flash");
-	assert.deepEqual(mimo?.thinkingLevelMap, { off: "none", minimal: "low", xhigh: "max", max: "max" });
+	const aliased = { off: "none", minimal: "low", xhigh: "max", max: "max" };
+	for (const id of ["mimo-v2.6-flash", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]) {
+		assert.deepEqual(models.find((model) => model.id === id)?.thinkingLevelMap, aliased, id);
+	}
+	// GLM 5.4 always reasons over low/high/max only: minimal and medium round up to the nearest accepted level.
+	assert.deepEqual(models.find((model) => model.id === "glm5.4")?.thinkingLevelMap,
+		{ off: null, minimal: "low", medium: "high", xhigh: "max", max: "max" });
+});
+
+test("completions API loader falls back to compat on ESM and CommonJS missing-subpath errors only", () => {
+	for (const code of ["ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED", "MODULE_NOT_FOUND"]) {
+		assert.equal(shouldFallbackToCompatCompletionsApi(Object.assign(new Error("missing"), { code })), true, code);
+	}
+	for (const error of [
+		Object.assign(new Error("permission denied"), { code: "EACCES" }),
+		Object.assign(new Error("bad arg"), { code: "ERR_INVALID_ARG_TYPE" }),
+		Object.assign(new Error("invalid specifier"), { code: "ERR_INVALID_MODULE_SPECIFIER" }),
+		new Error("unexpected failure"),
+		{ code: 404 },
+		{},
+		null,
+		undefined,
+		"MODULE_NOT_FOUND",
+		42,
+		[],
+	]) {
+		assert.equal(shouldFallbackToCompatCompletionsApi(error), false);
+	}
 });

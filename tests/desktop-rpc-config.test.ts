@@ -459,9 +459,6 @@ test("managed_assets projects only ownership-shaped keys and hashes", async (t) 
 			"C:/windows/system32/evil.md": hash,
 			"agents//empty-segment.md": hash,
 			"/leading.md": hash,
-			"agents/empty-hash.md": "",
-			"agents/not-a-hash.md": "not-a-sha256-digest",
-			"agents/short-hash.md": hash.slice(0, 63),
 		},
 	});
 
@@ -474,6 +471,16 @@ test("managed_assets projects only ownership-shaped keys and hashes", async (t) 
 		assert.equal(wire.includes(leaked), false, `a non-ownership entry never crosses the contract: ${leaked}`);
 	}
 	assert.equal(wire.includes(env.root), false);
+});
+
+test("managed_assets rejects corrupt hashes without projecting partial data", async t => {
+	const env = isolatedEnvironment(t);
+	for (const hash of ["", "not-a-sha256-digest", "b".repeat(63), false]) {
+		writeJson(join(env.agentHome, "gentle-ai", "managed-assets.json"), { schemaVersion: 1, assets: { "agents/bad.md": hash } });
+		const data = await readStore(bridgeFor(env), "managed_assets");
+		assert.equal(data.status, "invalid");
+		assert.equal(data.value, undefined);
+	}
 });
 
 test("managed_assets preserves a shipped legacy manifest without filtering valid entries", async (t) => {
@@ -539,7 +546,7 @@ test("get_config rejects unknown stores, unsupported params, and physical paths"
 
 	assert.deepEqual(DESKTOP_CONFIG_METHODS, ["get_config", "set_config"]);
 	assert.deepEqual([...DESKTOP_CONFIG_EVENTS], ["config_changed"]);
-	assert.deepEqual([...DESKTOP_CONFIG_STORES], ["profiles", "models", "profile_fallbacks", "subagents", "pins", "managed_assets", "persona", "banner", "notifications"]);
+	assert.deepEqual([...DESKTOP_CONFIG_STORES], ["profiles", "models", "profile_fallbacks", "subagents", "pins", "managed_assets", "persona", "banner", "notifications", "mcp", "pi_settings", "claude_bridge"]);
 });
 
 test("reads never mutate any store", async (t) => {
@@ -599,6 +606,9 @@ test("stores carry the documented read-only split", async (t) => {
 		persona: false,
 		banner: false,
 		notifications: false,
+		mcp: true,
+		pi_settings: true,
+		claude_bridge: true,
 	});
 });
 
@@ -882,7 +892,7 @@ test("read-only and unknown stores reject writes without creating anything", asy
 	const bridge = bridgeFor(env);
 	const before = snapshotTree(env.root);
 
-	for (const store of ["models", "subagents", "managed_assets"]) {
+	for (const store of ["models", "subagents", "managed_assets", "mcp", "pi_settings", "claude_bridge"]) {
 		const outcome = await setConfig(bridge, { store, data: {}, expectedRevision: "sha256:x" });
 		assertError(outcome, "read_only");
 	}
@@ -1286,7 +1296,9 @@ function isolatedTransport(t: test.TestContext) {
 		registerCommand(name: string, command: any) { commands.set(name, command); },
 		on(name: string, handler: any) { events.set(name, handler); },
 	} as unknown as ExtensionAPI;
-	desktopRpc(pi);
+	const telemetryRoot = mkdtempSync(join(tmpdir(), "gs-telemetry-state-"));
+	t.after(() => rmSync(telemetryRoot, { recursive: true, force: true }));
+	desktopRpc(pi, { telemetryStateDirectory: () => telemetryRoot, watch: () => () => {} });
 	const widgets: WidgetCall[] = [];
 	const ctx = {
 		mode: "rpc",
@@ -1331,7 +1343,17 @@ test("capabilities advertise the wired config read and write surface", async (t)
 		"list_jobs",
 		"cancel_job",
 		"get_job_output",
+		"voice_status",
+		"voice_install",
+		"voice_start",
+		"voice_stop",
+		"voice_cancel",
+		"voice_settings",
+		"voice_set_settings",
+		"voice_test_start",
+		"voice_test_stop",
 		"apply_profile",
+		"save_profile",
 		"list_subagents",
 		"cancel_subagent",
 		"get_subagent_thread",
@@ -1351,8 +1373,11 @@ test("capabilities advertise the wired config read and write surface", async (t)
 		"clear_profile_binding",
 		"get_auth_status",
 		"reload_credentials",
+		"get_telemetry",
+		"set_telemetry",
+		"session_intercom",
 	]);
-	assert.deepEqual(response.data.events, ["config_changed", "permission_mode_changed", "rate_limit", "design_canvas", "jobs_update", "profile_applied", "agents_update", "review_mode_changed", "profile_binding_changed"]);
+	assert.deepEqual(response.data.events, ["config_changed", "permission_mode_changed", "rate_limit", "design_canvas", "jobs_update", "voice_update", "voice_microphone", "profile_applied", "agents_update", "review_mode_changed", "profile_binding_changed", "telemetry_changed"]);
 });
 
 test("get_config answers through the transport with no physical path in the response", async (t) => {

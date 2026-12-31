@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { __testing } from "../extensions/gentle-ai.ts";
-import { profileRoleEntries } from "../lib/agent-profiles.ts";
+import { profileDefinitionDigest, profileRoleEntries } from "../lib/agent-profiles.ts";
 import type { AgentModelConfig } from "../lib/model-routing-authority.ts";
 import {
 	createSessionProfileBind,
@@ -81,6 +81,23 @@ test("v1 replay of a legacy clear freezes the resume-time default", () => {
 	assert.deepEqual(observed.routing, FRONTIER);
 });
 
+// B1 (gentle-shell#3840): a private snapshot is v1-additive. The v1 reader
+// decodes it as an ordinary explicit choice and routes the same edited copy;
+// the current version labels it as the snapshot it is, beside v1's label.
+test("v1 reads a private snapshot as an explicit choice of the edited copy", () => {
+	const edited: AgentModelConfig = { worker: { model: "ollama/llama" } };
+	const record = { ...userBind("local", edited), snapshot: true, sourceDigest: profileDefinitionDigest(profiles.local!) };
+	const transcript: Transcript = { records: [record], defaults: { profiles, active: "frontier" } };
+	const observed = replay("v1", transcript);
+	assert.equal(observed.authority, true);
+	assert.equal(observed.kind, "explicit");
+	assert.equal(observed.label, "local (session)");
+	assert.deepEqual(observed.routing, edited);
+	assert.deepEqual(observed.foreignRouting, edited);
+	assert.deepEqual(replay("current", transcript).routing, observed.routing);
+	assert.equal(replay("current", transcript).label, "local (snapshot)", "the current version names the private copy");
+});
+
 // A2 shapes, written by the current codec (section 5): the v1 observation is
 // asserted directly, since how the current version reads them is T3's job.
 const startupDefaults = {
@@ -154,10 +171,18 @@ for (const [origin, defaults] of Object.entries(startupDefaults) as Array<[keyof
 		assert.ok(notice?.includes(`this session keeps "${name}" (${origin})`), "the inherited drift notice");
 		assert.equal(replay("v1", transcript).notice, undefined, "v1 finds no definition drift");
 	});
-	test(`follow mode routes a ${origin} startup bind as v1 does`, () => {
+	// A3 S4 (gentle-shell#1064), changed on purpose: the documented follow
+	// divergence. Follow ignores the startup bind and resolves the current
+	// defaults; v1 routes the recorded bind.
+	test(`follow mode ignores a ${origin} startup bind and resolves the current defaults, diverging from v1`, () => {
 		const transcript = { records: [record], defaults: { profiles, active: "local", foreignPin: "frontier" }, env: { GENTLE_PI_PROFILE_FOLLOW: "1" } };
-		assert.deepEqual(launchRouting("current", transcript), launchRouting("v1", transcript));
-		assert.deepEqual(launchRouting("current", transcript).foreignRouting, roles(profiles[name]));
+		const current = replay("current", transcript), v1 = launchRouting("v1", transcript);
+		assert.equal(current.kind, "follow");
+		assert.equal(current.notice, undefined, "follow sessions are never compared");
+		assert.deepEqual(launchRouting("current", transcript).routing, roles(LOCAL), "the current defaults outrank the startup bind");
+		assert.deepEqual(launchRouting("current", transcript).foreignRouting, roles(FRONTIER), "a foreign launch reads that repository's own pin");
+		assert.deepEqual(v1.routing, roles(profiles[name]), "v1 still routes the recorded startup bind");
+		assert.deepEqual(v1.foreignRouting, roles(profiles[name]));
 	});
 }
 

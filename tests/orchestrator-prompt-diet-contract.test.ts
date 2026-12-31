@@ -166,11 +166,11 @@ test("S5 change 5: gentle_odd_phase does not restate the Phase reporting cadence
 // --- harness-continuity S3: the authorized-work boundary is mode- and RDD-stable ---
 
 const CANONICAL_CLOSE = [
-	"Authorized work continues: runnable in-scope steps run, a pending child is a wait event whose completion resumes the turn without asking the human",
-	"A tracked task ends the turn pending only while it waits on already-launched work, for the affected work a denial, missing consent, the user's explicit stop, or an exhausted limit applies to, or for a genuine human decision still outstanding",
-	"only a real human decision, the user's explicit stop, a denial, missing consent, or an exhausted limit stops the work it applies to, never independent authorized work",
-	"Missing, partial, unavailable, or declined proof forbids claiming completion of the affected work, never an independently authorized next step",
-	"while a required authorized check the existing budget still allows keeps running",
+	"Run authorized in-scope steps. Work through failures with a permitted route. A pending child is a wait: completion resumes the turn without asking.",
+	"A tracked task ends the turn pending only for launched work still running, a real human decision, denial, missing consent, explicit stop, or exhausted limit.",
+	"Only a real human decision, explicit user stop, denial, missing consent, exhausted limit, or failure without a permitted route stops only affected work.",
+	"Continue independent authorized work; never abandon runnable work or present an unverified outcome as final.",
+	"Missing, partial, unavailable, or declined proof bars claiming completion of affected work, not independent authorized work or required authorized checks in budget.",
 	"Never turn a report into a blind self-reprompt loop.",
 ] as const;
 
@@ -201,12 +201,13 @@ const PRIMARY_PROMPT_BUDGETS: Record<(typeof MODES)[number], Record<(typeof PERS
 	// fix/temp-dir-exemption (user decision 2026-11-16, approved up to +175 B): the confinement clause exempts the OS temp
 	// directory in every mode and persona; measured organic 24,164/24,416 -> 24,251/24,503 B and full delegation
 	// 22,128/22,380 -> 22,210/22,462 B.
-	organic: { gentleman: 24_251, neutral: 24_503 },
+	// #3631: the flow-agnostic pending-decision-first sentence (+153 B in every mode and persona).
+	organic: { gentleman: 24_358, neutral: 24_610 },
 	// cost-speed P6 (X9): launch form, continue-one-worker rule and the tracking pointer, paid by the motivation
 	// sentence and a duplicate of step 6's verbatim-request rule (22,253/22,425 -> 22,223/22,395 B).
 	// cost-speed P6b: the launch sentence names the same assistant message, the `codemode` route and the sequential
 	// tools (+126 B), paid by tightening five sentences of the same asset (22,131/22,383 -> 22,128/22,380 B).
-	"full-delegation": { gentleman: 22_210, neutral: 22_462 },
+	"full-delegation": { gentleman: 22_287, neutral: 22_539 },
 };
 
 test("S5: the rendered primary prompt fits the lowered per-mode budgets", (t) => {

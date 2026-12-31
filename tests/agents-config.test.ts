@@ -38,7 +38,6 @@ thinking: high
 tools:
   - read
   - grep
-  - codegraph
 ---
 
 You are the read-only explorer.
@@ -65,7 +64,7 @@ test("parseAgentDefinition builds a definition from the gentle-ai agent format",
 	assert.equal(agent.description, "Read-only exploration and mapping.");
 	assert.deepEqual(agent.model, { provider: "openai-codex", id: "gpt-5.6-terra" });
 	assert.equal(agent.thinking, "high");
-	assert.deepEqual(agent.tools, ["read", "grep", "codegraph"]);
+	assert.deepEqual(agent.tools, ["read", "grep"]);
 	assert.equal(agent.mode, undefined);
 	assert.equal(agent.scope, "global");
 	assert.match(agent.instructions, /^You are the read-only explorer\./);
@@ -213,6 +212,15 @@ test("parseAgentsConfig resolves the tool-call stall ceiling above the idle sile
 		assert.equal(parseAgentsConfig({ tool_stall_timeout_ms: invalid }, undefined).toolStallTimeoutMs, 30 * 60_000, `invalid tool_stall_timeout_ms ${String(invalid)} must fall back to the default`);
 	}
 	assert.equal(parseAgentsConfig({ stall_timeout_ms: 45 * 60_000, tool_stall_timeout_ms: 1_000 }, undefined).toolStallTimeoutMs, 45 * 60_000, "the tool ceiling must never fall below the idle budget");
+});
+
+test("S18: parseAgentsConfig reads the verifier's total budget in minutes, 60 by default", () => {
+	assert.equal(parseAgentsConfig(undefined, undefined).verifyBudgetMs, 60 * 60_000);
+	assert.equal(parseAgentsConfig({ verify_budget_minutes: 90 }, undefined).verifyBudgetMs, 90 * 60_000);
+	assert.equal(parseAgentsConfig({ verify_budget_minutes: 90 }, { verify_budget_minutes: 20 }).verifyBudgetMs, 20 * 60_000, "the project wins");
+	for (const invalid of ["long", 0, -5, 1.5, null]) {
+		assert.equal(parseAgentsConfig({ verify_budget_minutes: invalid }, undefined).verifyBudgetMs, 60 * 60_000, `invalid verify_budget_minutes ${String(invalid)} must fall back to the default`);
+	}
 });
 
 test("parseAgentsConfig bounds the delivered child report at 16,384 bytes unless report_max_bytes says otherwise", () => {

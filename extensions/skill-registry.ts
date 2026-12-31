@@ -1002,7 +1002,8 @@ export default function (pi: ExtensionAPI) {
 				.filter((entry): entry is SkillEntry => entry !== undefined);
 			const effective = mergeResolvedWithLoose(resolved, entries, ctx.cwd, lastResolvedSkills.map((skill) => skill.filePath));
 			const piListed = piRendersAvailableSkills(options as { selectedTools?: unknown });
-			appendEffectivePrompt(options, ctx.cwd, unlistedEntries(effective, piListed ? resolved : []), piListed);
+			const advertised = unlistedEntries(effective, piListed ? resolved : []);
+			appendEffectivePrompt(options, ctx.cwd, advertised, piListed);
 		} catch {
 			// Preserve best-effort behavior without advertising a stale or incomplete view.
 		}
