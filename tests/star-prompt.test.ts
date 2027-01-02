@@ -328,12 +328,12 @@ test("extension: the offer is responsive: the longest whole wording that fits, w
 	const plain = (width: number) => h.widget!.render(width)[0]!.replace(/<\/?[a-z]+>/g, "");
 	const wording = (width: number) => plain(width).slice(0, -"[star]".length).trimEnd();
 	const cases: Array<[number, string]> = [
-		[400, "Enjoying Gentle Shell? Ctrl+G stars both Gentleman-Programming repos (github.com/Gentleman-Programming/gentle-shell and github.com/Gentleman-Programming/gentle-ai) on GitHub, Alt+D never asks again"],
-		[120, "Enjoying Gentle Shell? Ctrl+G stars gentle-shell and gentle-ai on GitHub, Alt+D never asks again"],
-		[90, "Enjoying Gentle Shell? Ctrl+G stars us on GitHub, Alt+D never asks again"],
-		[60, "Ctrl+G stars us on GitHub, Alt+D never asks again"],
-		[36, "Ctrl+G star, Alt+D dismiss"],
-		[20, "Ctrl+G star"],
+		[400, "Enjoying Gentle Shell? Ctrl+G stars 4 Gentleman-Programming repos on GitHub: gentle-shell, gentle-ai, engram, gentle-shell-gpui. Alt+D never asks again"],
+		[120, "Ctrl+G stars 4 GitHub repos: gentle-shell, gentle-ai, engram, gentle-shell-gpui. Alt+D never asks again"],
+		[90, "Enjoying Gentle Shell? Ctrl+G stars 4 GitHub repos, Alt+D never asks again"],
+		[60, "Ctrl+G stars 4 GitHub repos, Alt+D never asks again"],
+		[36, "Ctrl+G star 4, Alt+D dismiss"],
+		[20, "Ctrl+G star 4"],
 		[8, ""],
 	];
 	for (const [width, expected] of cases) {
@@ -353,7 +353,7 @@ test("extension: the right-aligned [star] stays clickable at any width", async (
 	assert.equal(h.gh.star, 1);
 });
 
-test("extension: when gh cannot star, Ctrl+G falls back to opening both repos in the browser", async () => {
+test("extension: when gh cannot star, Ctrl+G falls back to opening all four repos in the browser", async () => {
 	const h = harness({ state: stateWith(9), ghStarOutcome: "unknown" });
 	await h.fire("agent_end");
 	h.advance(STAR_PROMPT_IDLE_MS);
@@ -367,6 +367,8 @@ test("extension: when gh cannot star, Ctrl+G falls back to opening both repos in
 	assert.deepEqual(h.openedUrls, [
 		"https://github.com/Gentleman-Programming/gentle-shell",
 		"https://github.com/Gentleman-Programming/gentle-ai",
+		"https://github.com/Gentleman-Programming/engram",
+		"https://github.com/Gentleman-Programming/gentle-shell-gpui",
 	]);
 	assert.equal(h.written.at(-1)?.dismissed, true);
 });
@@ -467,4 +469,19 @@ test("lib: execFile's null error (exit 0) means starred, and a null error on PUT
 	assert.equal(await ghStarred({ exec: ok, repositories: ["x/y"] }), "yes");
 	const { ghStar } = await import("../lib/star-prompt.ts");
 	assert.equal(await ghStar({ exec: ok, repositories: ["x/y"] }), "yes");
+});
+
+test("lib: gh checks and stars all four advertised repositories by default", async () => {
+	const { ghStar } = await import("../lib/star-prompt.ts");
+	const calls: string[][] = [];
+	const exec = (_command: string, args: string[], _opts: unknown, cb: (error: null, stdout: string, stderr: string) => void) => {
+		calls.push(args);
+		cb(null, "", "");
+	};
+	const paths = ["gentle-shell", "gentle-ai", "engram", "gentle-shell-gpui"].map((name) => `user/starred/Gentleman-Programming/${name}`);
+	assert.equal(await ghStarred({ exec: exec as never }), "yes");
+	assert.deepEqual(calls, paths.map((path) => ["api", path]));
+	calls.length = 0;
+	assert.equal(await ghStar({ exec: exec as never }), "yes");
+	assert.deepEqual(calls, paths.map((path) => ["api", "--method", "PUT", path]));
 });

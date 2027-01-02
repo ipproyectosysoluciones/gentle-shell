@@ -10,6 +10,7 @@ import {
 	PROMPTS_BEFORE_ASKING,
 	STAR_CHORD,
 	STAR_PROMPT_IDLE_MS,
+	STAR_PROMPT_REPOSITORIES,
 	STAR_PROMPT_REPOSITORY_URLS,
 	STAR_PROMPT_VISIBLE_MS,
 	ghStar,
@@ -51,18 +52,20 @@ interface SessionRuntime {
 }
 
 const STATUS_KEY = "star-prompt";
-const OFFER_TEXT = `Enjoying Gentle Shell? Ctrl+G stars both Gentleman-Programming repos (${STAR_PROMPT_REPOSITORY_URLS.map((url) => url.replace("https://", "")).join(" and ")}) on GitHub, Alt+D never asks again`;
+const REPO_COUNT = STAR_PROMPT_REPOSITORIES.length;
+const REPO_NAMES = STAR_PROMPT_REPOSITORIES.map((repo) => repo.split("/")[1]).join(", ");
+const OFFER_TEXT = `Enjoying Gentle Shell? Ctrl+G stars ${REPO_COUNT} Gentleman-Programming repos on GitHub: ${REPO_NAMES}. Alt+D never asks again`;
 
 const STAR_BUTTON = "[star]";
 /** Longest first: the row shows the longest wording that fits whole, so no word
  * is ever cut, and the [star] button keeps working even when none fits. */
 const OFFER_WORDINGS = [
 	OFFER_TEXT,
-	"Enjoying Gentle Shell? Ctrl+G stars gentle-shell and gentle-ai on GitHub, Alt+D never asks again",
-	"Enjoying Gentle Shell? Ctrl+G stars us on GitHub, Alt+D never asks again",
-	"Ctrl+G stars us on GitHub, Alt+D never asks again",
-	"Ctrl+G star, Alt+D dismiss",
-	"Ctrl+G star",
+	`Ctrl+G stars ${REPO_COUNT} GitHub repos: ${REPO_NAMES}. Alt+D never asks again`,
+	`Enjoying Gentle Shell? Ctrl+G stars ${REPO_COUNT} GitHub repos, Alt+D never asks again`,
+	`Ctrl+G stars ${REPO_COUNT} GitHub repos, Alt+D never asks again`,
+	`Ctrl+G star ${REPO_COUNT}, Alt+D dismiss`,
+	`Ctrl+G star ${REPO_COUNT}`,
 ];
 
 /** The one-row offer below the editor: the green offer text in the longest
@@ -206,13 +209,13 @@ export function createStarPromptExtension(pi: ExtensionAPI, deps: StarPromptDeps
 		current.offeredThisSession = true;
 		if (await runGhStar() === "yes") {
 			persist(ctx, { ...current.state, dismissed: true });
-			ctx.ui.notify("Thanks for the stars! They really help both repos grow.", "info");
+			ctx.ui.notify("Thanks for the stars! They really help all four projects grow.", "info");
 			return;
 		}
 		// Unknown or failed gh: fall through to the browser so the chord never dead-ends.
 		const results = await Promise.all(STAR_PROMPT_REPOSITORY_URLS.map((url) => openRepository(url)));
 		if (results.every((result) => result.opened)) persist(ctx, { ...current.state, dismissed: true });
-		else ctx.ui.notify(`Could not open the browser (${results.find((r) => !r.opened)?.error ?? "unknown error"}). Star us at ${STAR_PROMPT_REPOSITORY_URLS.join(" and ")}`, "info");
+		else ctx.ui.notify(`Could not open the browser (${results.find((r) => !r.opened)?.error ?? "unknown error"}). Star us at ${STAR_PROMPT_REPOSITORY_URLS.join(", ")}`, "info");
 	};
 
 	const dismissForever = (ctx: ExtensionContext) => {

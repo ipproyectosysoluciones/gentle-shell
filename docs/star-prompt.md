@@ -1,6 +1,6 @@
 # GitHub star prompt
 
-Gentle Shell can thank engaged users with a single, non-blocking invitation to star the repository — modeled on t3code's `GitHubStarPrompt` courtesies, and engineered to never interrupt active work.
+Gentle Shell can thank engaged users with a single, non-blocking invitation to star four repositories — modeled on t3code's `GitHubStarPrompt` courtesies, and engineered to never interrupt active work.
 
 ## Behavior
 
@@ -15,10 +15,10 @@ Gentle Shell can thank engaged users with a single, non-blocking invitation to s
 When idle conditions are met, a one-line offer appears below the editor, painted in the theme's `success` green (the color of added lines in the changes view) so it stands out, followed by a `[star]` button:
 
 ```
-Enjoying Gentle Shell? Ctrl+G stars both Gentleman-Programming repos (github.com/Gentleman-Programming/gentle-shell and github.com/Gentleman-Programming/gentle-ai) on GitHub, Alt+D never asks again [star]
+Enjoying Gentle Shell? Ctrl+G stars 4 Gentleman-Programming repos on GitHub: gentle-shell, gentle-ai, engram, gentle-shell-gpui. Alt+D never asks again [star]
 ```
 
-The row is responsive: it shows the longest wording that fits whole, from the full text above down to `Enjoying Gentle Shell? Ctrl+G stars us on GitHub, Alt+D never asks again`, `Ctrl+G star, Alt+D dismiss`, and `Ctrl+G star`, so no word is ever cut. The `[star]` button stays right-aligned at every width, like the changes row's `/gentle:changes` hint, and exists only while the offer is visible.
+The row is responsive: it shows the longest wording that fits whole, from the full text above down to `Enjoying Gentle Shell? Ctrl+G stars 4 GitHub repos, Alt+D never asks again`, `Ctrl+G star 4, Alt+D dismiss`, and `Ctrl+G star 4`, so no word is ever cut. The `[star]` button stays right-aligned at every width, like the changes row's `/gentle:changes` hint, and exists only while the offer is visible.
 
 Only two control chords are intercepted while the offer is visible — plain typing is passed through untouched, so the prompt can never eat a character:
 
@@ -29,4 +29,4 @@ The `[star]` button uses the shell's shared hover treatment, like the sidebar's 
 
 ## Starring
 
-`Ctrl+G` stars **both sibling repositories**, `Gentleman-Programming/gentle-shell` and `Gentleman-Programming/gentle-ai`, right from the terminal through the authenticated `gh` account, only after that explicit keypress (each PUT is an idempotent no-op when already starred). If `gh` is missing or fails, it falls back to opening both URLs in the browser instead of dead-ending.
+`Ctrl+G` or a click on `[star]` stars four repositories under `Gentleman-Programming`: `gentle-shell`, `gentle-ai`, `engram`, and `gentle-shell-gpui`. Only this explicit action triggers PUT requests through the authenticated `gh` account. Already-starred repositories are unaffected. If starring fails, the shell tries to open all four URLs in the browser.
